@@ -108,6 +108,40 @@ export interface DailyStat {
   date: string;
   nudges: number;
   armed_mins: number;
+  clicks_sent?: number;
+  yields?: number;
+  per_app_mins?: Record<string, number>;
+  per_mode_counts?: Record<string, number>;
+  hourly_nudges?: number[];
+}
+
+export interface AppBreakdownItem {
+  name: string;
+  armed_mins: number;
+  share_pct: number;
+}
+
+export interface ModeBreakdownItem {
+  mode: string;
+  count: number;
+  share_pct: number;
+}
+
+export interface AnalyticsReport {
+  range_days: number;
+  total_armed_mins: number;
+  total_nudges: number;
+  total_clicks: number;
+  total_yields: number;
+  active_days: number;
+  current_streak_days: number;
+  avg_daily_armed_mins: number;
+  peak_hour: number | null;
+  top_app: string | null;
+  daily: DailyStat[];
+  app_breakdown: AppBreakdownItem[];
+  mode_breakdown: ModeBreakdownItem[];
+  hourly_totals: number[];
 }
 
 export interface EngineSnapshot {

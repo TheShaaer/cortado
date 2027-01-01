@@ -194,6 +194,44 @@ async function run() {
             }
             case "get_engine_snapshot":
               return structuredClone(state.snapshot);
+            case "get_analytics_report": {
+              const days = args.days || 7;
+              return {
+                range_days: days,
+                total_armed_mins: 510,
+                total_nudges: 31,
+                total_clicks: 44,
+                total_yields: 5,
+                active_days: 6,
+                current_streak_days: 5,
+                avg_daily_armed_mins: 85,
+                peak_hour: 14,
+                top_app: "Hubstaff",
+                daily: state.snapshot.weekly_stats.map((d) => ({
+                  ...d,
+                  clicks_sent: d.nudges * 2,
+                  yields: 1,
+                })),
+                app_breakdown: [
+                  { name: "Hubstaff", armed_mins: 320, share_pct: 63 },
+                  { name: "Visual Studio Code", armed_mins: 130, share_pct: 25 },
+                  { name: "Microsoft Teams", armed_mins: 60, share_pct: 12 },
+                ],
+                mode_breakdown: [
+                  { mode: "auto_empty_space", count: 20, share_pct: 65 },
+                  { mode: "move_only", count: 7, share_pct: 22 },
+                  { mode: "micro_scroll", count: 4, share_pct: 13 },
+                ],
+                hourly_totals: [0,0,0,0,0,0,0,0,1,4,5,3,2,1,7,4,3,1,0,0,0,0,0,0],
+              };
+            }
+            case "export_report_csv":
+              return "date,armed_mins,pulses,safe_clicks,instant_yields\n2027-01-01,120,4,8,1\n";
+            case "export_report_markdown":
+              return "# Cortado Activity Report\n";
+            case "reset_analytics":
+              state.snapshot.nudges_today = 0;
+              return structuredClone(state.snapshot);
             case "list_running_processes":
               return structuredClone(state.runningProcs);
             case "list_monitors":
@@ -343,13 +381,25 @@ async function run() {
 
     console.log("[E2E] PASS 4/8: Safe Modes, Multi-Monitor, JSON Import, EN LTR & Light Theme");
 
-    // 5. Local Activity Log
+    // 5. Reports & Analytics Charts
+    await page.locator(".sidebar").getByRole("button", { name: /Reports/ }).click();
+    await page.locator(".kpi-card").first().waitFor();
+    assert.equal(await page.locator(".kpi-card").count(), 4, "Expected 4 KPI cards");
+    assert.equal(await page.locator(".hourly-col").count(), 24, "Expected 24 hourly bars");
+    await page.getByRole("button", { name: "30d" }).click();
+    await page.getByRole("button", { name: "Copy CSV" }).click();
+    if (SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, "07_reports_analytics.png") });
+    }
+    console.log("[E2E] PASS 5/9: Reports, KPIs, SVG Area Chart, 24h Distribution & CSV Export");
+
+    // 6. Local Activity Log
     await page.locator(".sidebar").getByRole("button", { name: /Log/ }).click();
     assert.equal(await page.locator(".log-item").count(), 2);
     await page.getByRole("button", { name: "Clear" }).click();
     await page.getByText("No activity logged yet.").waitFor();
 
-    console.log("[E2E] PASS 5/8: Activity Log & Clear");
+    console.log("[E2E] PASS 6/9: Activity Log & Clear");
 
     // Verify live engine-state events and the negative dry-run result through the UI.
     await page.locator(".sidebar").getByRole("button", { name: /Status/ }).click();

@@ -302,7 +302,7 @@ where
                     if armed_seconds_accum >= 60 {
                         armed_seconds_accum = 0;
                         let mut guard = state.inner.lock().unwrap();
-                        guard.stats.record_armed_minute();
+                        guard.stats.record_armed_minute(&active_trigger_names);
                     }
                 }
 
@@ -437,8 +437,19 @@ where
                         effective.compute_next_trigger_secs(config.random_jitter_secs, jitter);
 
                     let mut guard = state.inner.lock().unwrap();
+                    let mode_str = match action_mode_to_run {
+                        ActionMode::AutoEmptySpace => "auto_empty_space",
+                        ActionMode::PinnedSafeSpot => "pinned_safe_spot",
+                        ActionMode::MicroScroll => "micro_scroll",
+                        ActionMode::MoveOnly => "move_only",
+                        ActionMode::PowerOnly => "power_only",
+                    };
                     if outcome.performed {
-                        guard.stats.record_nudge();
+                        guard
+                            .stats
+                            .record_action(mode_str, outcome.clicks_sent, outcome.yielded_to_user);
+                    } else if outcome.yielded_to_user {
+                        guard.stats.record_yield_only();
                     }
                     guard.last_action_summary = Some(outcome.summary.clone());
                     guard.next_action_at_secs = next_target;

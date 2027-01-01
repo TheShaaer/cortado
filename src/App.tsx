@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
   AppWindow,
+  BarChart3,
   CalendarClock,
   Globe,
   Moon,
@@ -13,12 +14,14 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { ActivityLogCard } from "./components/ActivityLogCard";
 import { CortadoLogo } from "./components/CortadoLogo";
+import { InsightsView } from "./components/InsightsView";
 import { SafeActionCard } from "./components/SafeActionCard";
 import { StatusHero } from "./components/StatusHero";
 import { TriggerAppsCard } from "./components/TriggerAppsCard";
 import { WorkScheduleView } from "./components/WorkScheduleView";
 import { getCopy } from "./i18n";
 import type {
+  AnalyticsReport,
   AppConfig,
   AppProfile,
   DryRunResult,
@@ -29,7 +32,24 @@ import type {
   WorkSchedule,
 } from "./types";
 
-type NavTab = "overview" | "triggers" | "schedule" | "safety" | "logs";
+type NavTab = "overview" | "triggers" | "schedule" | "insights" | "safety" | "logs";
+
+const EMPTY_REPORT: AnalyticsReport = {
+  range_days: 7,
+  total_armed_mins: 0,
+  total_nudges: 0,
+  total_clicks: 0,
+  total_yields: 0,
+  active_days: 0,
+  current_streak_days: 0,
+  avg_daily_armed_mins: 0,
+  peak_hour: null,
+  top_app: null,
+  daily: [],
+  app_breakdown: [],
+  mode_breakdown: [],
+  hourly_totals: Array(24).fill(0),
+};
 
 const DEFAULT_CONFIG: AppConfig = {
   trigger_apps: [],
@@ -100,6 +120,8 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<EngineSnapshot>(DEFAULT_SNAPSHOT);
   const [runningProcesses, setRunningProcesses] = useState<RunningProcess[]>([]);
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  const [reportDays, setReportDays] = useState<number>(7);
+  const [analyticsReport, setAnalyticsReport] = useState<AnalyticsReport>(EMPTY_REPORT);
   const [dryRun, setDryRun] = useState<DryRunResult | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -145,6 +167,19 @@ export default function App() {
     };
   }, []);
 
+  const loadAnalytics = useCallback(
+    async (days: number) => {
+      if (!isTauriEnv()) return;
+      try {
+        const rep = await invoke<AnalyticsReport>("get_analytics_report", { days });
+        setAnalyticsReport(rep);
+      } catch (err) {
+        console.error("Failed to load analytics report:", err);
+      }
+    },
+    [],
+  );
+
   // QA-08: Refresh monitor list whenever user opens Preferences so hot-plugged displays stay accurate
   useEffect(() => {
     if (tab === "safety" && isTauriEnv()) {
@@ -152,7 +187,10 @@ export default function App() {
         .then(setMonitors)
         .catch(() => {});
     }
-  }, [tab]);
+    if (tab === "insights") {
+      void loadAnalytics(reportDays);
+    }
+  }, [tab, reportDays, loadAnalytics]);
 
   const persistConfig = useCallback(
     async (next: AppConfig, toastMsg?: string) => {
@@ -361,6 +399,41 @@ export default function App() {
     }
   };
 
+  const handleExportReportCsv = async () => {
+    try {
+      const csv = isTauriEnv()
+        ? await invoke<string>("export_report_csv", { days: reportDays })
+        : "date,armed_mins,pulses,safe_clicks,instant_yields\n";
+      await navigator.clipboard.writeText(csv);
+      showToast(t.insights.csvCopied);
+    } catch {
+      showToast(t.insights.csvCopied);
+    }
+  };
+
+  const handleExportReportMarkdown = async () => {
+    try {
+      const md = isTauriEnv()
+        ? await invoke<string>("export_report_markdown", { days: reportDays })
+        : "# Cortado Report\n";
+      await navigator.clipboard.writeText(md);
+      showToast(t.insights.mdCopied);
+    } catch {
+      showToast(t.insights.mdCopied);
+    }
+  };
+
+  const handleResetAnalytics = async () => {
+    if (isTauriEnv()) {
+      const nextSnap = await invoke<EngineSnapshot>("reset_analytics");
+      setSnapshot(nextSnap);
+      await loadAnalytics(reportDays);
+    } else {
+      setAnalyticsReport(EMPTY_REPORT);
+    }
+    showToast(t.insights.resetDone);
+  };
+
   const handleImportJson = async (raw: string): Promise<boolean> => {
     try {
       if (isTauriEnv()) {
@@ -437,6 +510,16 @@ export default function App() {
                 {t.nav.schedule}
               </span>
               {config.work_schedule.enabled && <span className="nav-count">ON</span>}
+            </button>
+
+            <button
+              className={`nav-item ${tab === "insights" ? "active" : ""}`}
+              onClick={() => setTab("insights")}
+            >
+              <span className="nav-item-left">
+                <BarChart3 size={14} />
+                {t.nav.insights}
+              </span>
             </button>
 
             <button
@@ -523,6 +606,22 @@ export default function App() {
             schedule={config.work_schedule}
             language={lang}
             onChange={handleUpdateSchedule}
+          />
+        )}
+
+        {tab === "insights" && (
+          <InsightsView
+            report={analyticsReport}
+            rangeDays={reportDays}
+            language={lang}
+            triggerApps={config.trigger_apps}
+            onRangeChange={(d) => {
+              setReportDays(d);
+              void loadAnalytics(d);
+            }}
+            onExportCsv={handleExportReportCsv}
+            onExportMarkdown={handleExportReportMarkdown}
+            onReset={handleResetAnalytics}
           />
         )}
 

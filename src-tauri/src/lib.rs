@@ -10,6 +10,7 @@ use platform::{
     SafeSpotInspection,
 };
 use state::{AppState, EnginePhase, EngineSnapshot};
+use stats::AnalyticsReport;
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::image::Image;
@@ -130,6 +131,33 @@ fn import_config_json(
 #[tauri::command]
 fn get_engine_snapshot(state: State<'_, AppState>) -> EngineSnapshot {
     state.inner.lock().unwrap().snapshot()
+}
+
+#[tauri::command]
+fn get_analytics_report(state: State<'_, AppState>, days: u32) -> AnalyticsReport {
+    state.inner.lock().unwrap().stats.build_report(days)
+}
+
+#[tauri::command]
+fn export_report_csv(state: State<'_, AppState>, days: u32) -> String {
+    state.inner.lock().unwrap().stats.export_csv(days)
+}
+
+#[tauri::command]
+fn export_report_markdown(state: State<'_, AppState>, days: u32) -> String {
+    state.inner.lock().unwrap().stats.export_markdown(days)
+}
+
+#[tauri::command]
+fn reset_analytics(app: AppHandle, state: State<'_, AppState>) -> EngineSnapshot {
+    let snapshot = {
+        let mut guard = state.inner.lock().unwrap();
+        guard.stats.clear();
+        guard.push_log("info", "Local analytics statistics reset.");
+        guard.snapshot()
+    };
+    let _ = app.emit("engine-state", &snapshot);
+    snapshot
 }
 
 #[tauri::command]
@@ -303,6 +331,10 @@ pub fn run() {
             export_config_json,
             import_config_json,
             get_engine_snapshot,
+            get_analytics_report,
+            export_report_csv,
+            export_report_markdown,
+            reset_analytics,
             list_running_processes,
             list_monitors,
             dry_run_safe_action,
