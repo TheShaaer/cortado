@@ -140,6 +140,7 @@ export function TriggerAppsCard({
             <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--text-muted)", cursor: "pointer" }}>
               <input
                 type="checkbox"
+                className="checkbox-native"
                 checked={showBg}
                 onChange={(e) => setShowBg(e.target.checked)}
               />
@@ -218,7 +219,7 @@ export function TriggerAppsCard({
                         </div>
                       </div>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
                         <button
                           className="btn btn-xs"
                           onClick={() => setExpandedId(isExpanded ? null : app.id)}
@@ -226,25 +227,25 @@ export function TriggerAppsCard({
                           <Sliders size={12} />
                           {t.triggers.customize}
                         </button>
+                        <button
+                          className="btn btn-ghost btn-xs"
+                          onClick={() => onRemoveTrigger(app.id)}
+                          title="Remove"
+                        >
+                          <Trash2 size={14} />
+                        </button>
                         <input
                           type="checkbox"
                           className="switch"
                           checked={app.enabled}
                           onChange={() => onToggleTrigger(app.id)}
                         />
-                        <button
-                          className="btn btn-ghost"
-                          onClick={() => onRemoveTrigger(app.id)}
-                          title="Remove"
-                        >
-                          <Trash2 size={14} />
-                        </button>
                       </div>
                     </div>
 
                     {isExpanded && (
                       <div className="profile-box">
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <div className="profile-row">
                           <span style={{ fontSize: 12.5 }}>{t.triggers.frontmostOnly}</span>
                           <input
                             type="checkbox"
@@ -254,7 +255,7 @@ export function TriggerAppsCard({
                           />
                         </div>
 
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <div className="profile-row">
                           <span style={{ fontSize: 12.5, fontWeight: 500 }}>{t.triggers.useCustom}</span>
                           <input
                             type="checkbox"
@@ -267,8 +268,8 @@ export function TriggerAppsCard({
                         </div>
 
                         {prof.use_custom && (
-                          <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 4 }}>
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 4, borderTop: "1px solid var(--border)" }}>
+                            <div className="profile-row">
                               <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
                                 {t.triggers.timeout}
                               </span>
@@ -291,7 +292,7 @@ export function TriggerAppsCard({
                               </div>
                             </div>
 
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                            <div className="profile-row">
                               <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
                                 {t.triggers.buffer}
                               </span>
@@ -314,7 +315,7 @@ export function TriggerAppsCard({
                               </div>
                             </div>
 
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                            <div className="profile-row">
                               <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
                                 {t.triggers.mode}
                               </span>

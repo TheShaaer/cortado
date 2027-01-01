@@ -24,6 +24,8 @@
   --rose: #f43f5e;
   --rose-soft: rgba(244, 63, 94, 0.14);
   --rose-text: #fda4af;
+  --switch-off: #34343c;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 
 [data-theme="light"] {
@@ -51,6 +53,8 @@
   --rose: #e11d48;
   --rose-soft: rgba(225, 29, 72, 0.1);
   --rose-text: #be123c;
+  --switch-off: #c8c8d0;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2352525b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 
 * {
@@ -138,17 +142,19 @@ textarea {
 
 .nav-item {
   width: 100%;
+  min-height: 34px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 6px 10px;
   border-radius: 7px;
   border: none;
   background: transparent;
   color: var(--text-muted);
   font-size: 13px;
   font-weight: 500;
+  line-height: 1.25;
   cursor: pointer;
   text-align: start;
   transition: background 0.12s, color 0.12s;
@@ -166,18 +172,30 @@ textarea {
 }
 
 .nav-item-left {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 9px;
+  min-width: 0;
+}
+
+.nav-item-left svg {
+  flex-shrink: 0;
 }
 
 .nav-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
   font-size: 11px;
+  line-height: 1;
   color: var(--text-muted);
   padding: 0 6px;
   border-radius: 999px;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .sidebar-bottom {
@@ -211,14 +229,21 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  padding: 6px 8px;
+  height: 30px;
+  padding: 0 8px;
   border-radius: 7px;
   border: 1px solid var(--border);
   background: transparent;
   color: var(--text-muted);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.tool-btn svg {
+  flex-shrink: 0;
 }
 
 .tool-btn:hover {
@@ -243,21 +268,24 @@ textarea {
 
 .view-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .view-head h1 {
   font-size: 18px;
   font-weight: 650;
   letter-spacing: -0.02em;
+  line-height: 1.3;
 }
 
 .view-head p {
   font-size: 12.5px;
   color: var(--text-muted);
-  margin-top: 2px;
+  margin-top: 3px;
+  line-height: 1.4;
 }
 
 /* Flat Native Panels & Linear Setting Rows */
@@ -287,7 +315,7 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 11px 14px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -295,17 +323,24 @@ textarea {
   border-bottom: none;
 }
 
+.row-copy {
+  min-width: 0;
+  flex: 1;
+}
+
 .row-copy strong {
   display: block;
   font-size: 13px;
   font-weight: 500;
+  line-height: 1.35;
 }
 
 .row-copy span {
   display: block;
   font-size: 11.5px;
   color: var(--text-muted);
-  margin-top: 1px;
+  margin-top: 2px;
+  line-height: 1.4;
 }
 
 /* Status Bar (Compact, Desktop-Native) */
@@ -398,11 +433,16 @@ textarea {
 .badge {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 2px 8px;
+  min-height: 22px;
+  padding: 2px 9px;
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid var(--border);
   color: var(--text-muted);
   background: var(--bg-subtle);
@@ -438,15 +478,23 @@ textarea {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 6px 11px;
+  height: 32px;
+  padding: 0 12px;
   border-radius: 7px;
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
   color: var(--text);
   font-size: 12.5px;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.12s, border-color 0.12s;
+}
+
+.btn svg {
+  flex-shrink: 0;
 }
 
 .btn:hover:not(:disabled) {
@@ -474,7 +522,7 @@ textarea {
   border-color: transparent;
   background: transparent;
   color: var(--text-muted);
-  padding: 5px 7px;
+  padding: 0 7px;
 }
 
 .btn-ghost:hover:not(:disabled) {
@@ -483,30 +531,37 @@ textarea {
 }
 
 .btn-xs {
-  padding: 4px 8px;
+  height: 28px;
+  padding: 0 10px;
   font-size: 12px;
 }
 
 .seg-group {
   display: inline-flex;
+  align-items: center;
   padding: 3px;
   border-radius: 8px;
   background: var(--bg-sidebar);
   border: 1px solid var(--border);
   gap: 2px;
+  flex-shrink: 0;
 }
 
 .seg-item {
   border: none;
   background: transparent;
   color: var(--text-muted);
-  padding: 5px 11px;
+  height: 26px;
+  padding: 0 11px;
   border-radius: 6px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
 }
 
@@ -516,23 +571,71 @@ textarea {
   font-weight: 600;
 }
 
-/* Inputs */
+/* Inputs & Custom-Chevron Select (RTL & LTR Pixel-Aligned) */
 .input,
 .select,
 .textarea {
-  background: var(--bg);
+  background-color: var(--bg);
   border: 1px solid var(--border-strong);
   color: var(--text);
   border-radius: 7px;
-  padding: 7px 10px;
+  padding: 0 11px;
   font-size: 12.5px;
+  line-height: 1.3;
   outline: none;
+  transition: border-color 0.12s;
+}
+
+.input {
+  height: 32px;
+}
+
+.textarea {
+  padding: 8px 11px;
+  line-height: 1.45;
+}
+
+.select {
+  height: 32px;
+  appearance: none;
+  -webkit-appearance: none;
+  padding-inline-start: 11px;
+  padding-inline-end: 32px;
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-size: 14px 14px;
+  background-position: right 9px center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+[dir="rtl"] .select {
+  background-position: left 9px center;
+}
+
+.select option {
+  background: var(--bg-surface);
+  color: var(--text);
+}
+
+.time-input {
+  direction: ltr;
+  text-align: center;
+  min-width: 114px;
 }
 
 .input:focus,
 .select:focus,
 .textarea:focus {
   border-color: var(--text);
+}
+
+.checkbox-native {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--green);
+  cursor: pointer;
+  flex-shrink: 0;
 }
 
 .search-bar {
@@ -545,44 +648,50 @@ textarea {
   flex: 1;
 }
 
-/* Native Compact Switch (34x19) */
+/* Native Compact Switch (36x20 — pixel-symmetric in both LTR & RTL and at all Windows DPI scales) */
 .switch {
-  width: 34px;
-  height: 19px;
+  width: 36px;
+  height: 20px;
   appearance: none;
-  background: var(--border-strong);
-  border: 1px solid var(--border-strong);
+  -webkit-appearance: none;
+  display: inline-block;
+  vertical-align: middle;
+  background: var(--switch-off);
+  border: none;
   border-radius: 999px;
   position: relative;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.16s, border-color 0.16s;
+  transition: background-color 0.14s ease;
 }
 
 .switch::after {
   content: "";
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
   position: absolute;
-  top: 2px;
-  inset-inline-start: 2px;
-  transition: transform 0.16s;
+  top: 3px;
+  left: 3px;
+  transition: left 0.14s ease;
 }
 
 .switch:checked {
   background: var(--green);
-  border-color: var(--green);
 }
 
 .switch:checked::after {
-  transform: translateX(15px);
+  left: 19px;
+}
+
+[dir="rtl"] .switch::after {
+  left: 19px;
 }
 
 [dir="rtl"] .switch:checked::after {
-  transform: translateX(-15px);
+  left: 3px;
 }
 
 /* Dropbox Dash Visual App Grid (QA-02: minmax(0, 1fr) prevents 760px overflow) */
@@ -656,29 +765,51 @@ textarea {
 
 /* Per-app profile drawer */
 .profile-box {
-  padding: 12px 14px;
+  padding: 12px 16px;
   background: var(--bg-sidebar);
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
+}
+
+.profile-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+  flex-wrap: wrap;
 }
 
 .chip-picker {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+  align-items: center;
+  flex-shrink: 0;
 }
 
 .chip-opt {
-  padding: 4px 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--text-muted);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.chip-opt:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .chip-opt.selected {
@@ -742,13 +873,19 @@ textarea {
 }
 
 .day-btn {
-  padding: 7px 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 4px;
   border-radius: 7px;
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   color: var(--text-muted);
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -759,16 +896,16 @@ textarea {
   font-weight: 600;
 }
 
-/* Mode Grid (4 compact flat tiles) */
+/* Mode Grid (2 columns; odd 5th tile spans full width cleanly) */
 .mode-grid-4 {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
 .mode-tile {
   text-align: start;
-  padding: 10px 12px;
+  padding: 11px 13px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-subtle);
@@ -776,7 +913,11 @@ textarea {
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+}
+
+.mode-tile:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 
 .mode-tile.selected {
@@ -786,11 +927,13 @@ textarea {
 
 .mode-tile strong {
   font-size: 12.5px;
+  line-height: 1.3;
 }
 
 .mode-tile span {
   font-size: 11.5px;
   color: var(--text-muted);
+  line-height: 1.4;
 }
 
 /* Notice & Banners */
@@ -798,8 +941,9 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
-  padding: 9px 12px;
+  padding: 10px 13px;
   border-radius: 8px;
   font-size: 12px;
   border: 1px solid var(--border);

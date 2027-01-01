@@ -228,7 +228,13 @@ export function SafeActionCard({
                 className={`chip-opt ${config.max_auto_session_mins === m ? "selected" : ""}`}
                 onClick={() => onChange({ max_auto_session_mins: m })}
               >
-                {m === 0 ? "Off" : `${m / 60}h`}
+                {m === 0
+                  ? language === "ar"
+                    ? "إيقاف"
+                    : "Off"
+                  : language === "ar"
+                    ? `${m / 60} س`
+                    : `${m / 60}h`}
               </button>
             ))}
           </div>
@@ -255,10 +261,11 @@ export function SafeActionCard({
             <strong>{t.safety.batteryGuard}</strong>
             <span>{t.safety.batteryGuardDesc}</span>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
             {config.pause_on_low_battery && (
               <select
-                className="select"
+                className="select tabular"
+                style={{ minWidth: 74 }}
                 value={String(config.low_battery_threshold_pct)}
                 onChange={(e) => onChange({ low_battery_threshold_pct: Number(e.target.value) })}
               >
@@ -353,12 +360,12 @@ export function SafeActionCard({
 
       {/* Tier 2 #24: JSON Export / Import */}
       <section className="panel-tight">
-        <div className="row-item">
+        <div className="row-item" style={{ flexWrap: "wrap", gap: 10 }}>
           <div className="row-copy">
             <strong>{t.safety.backupTitle}</strong>
             <span>{t.safety.backupDesc}</span>
           </div>
-          <div style={{ display: "flex", gap: 6 }}>
+          <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
             <button className="btn btn-xs" onClick={onExportJson}>
               <Download size={12} />
               {t.actions.exportJson}

@@ -174,9 +174,9 @@ export function StatusHero({
 
       {/* Quick Presentation Keep-Awake Override (Tier 2 #28) */}
       <section className="panel-tight">
-        <div className="row-item">
+        <div className="row-item" style={{ flexWrap: "wrap", gap: 10 }}>
           <div className="row-copy" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Timer size={15} color="var(--text-muted)" />
+            <Timer size={15} color="var(--text-muted)" style={{ flexShrink: 0 }} />
             <div>
               <strong>{t.overview.presentationTitle}</strong>
               {snapshot.presentation_remaining_secs > 0 && (
@@ -218,7 +218,7 @@ export function StatusHero({
           </span>
         </div>
 
-        <div className="chart-bars">
+        <div className="chart-bars" dir="ltr">
           {snapshot.weekly_stats.map((day) => {
             const hPct = day.nudges > 0 ? Math.max(14, Math.round((day.nudges / maxNudges) * 100)) : 5;
             const shortDay = day.date.slice(5);

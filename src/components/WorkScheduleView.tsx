@@ -121,16 +121,16 @@ export function WorkScheduleView({ schedule, language, onChange }: Props) {
           </div>
         </div>
 
-        <div className="row-item" style={{ opacity: schedule.enabled ? 1 : 0.5 }}>
+        <div className="row-item" style={{ opacity: schedule.enabled ? 1 : 0.5, flexWrap: "wrap", gap: 10 }}>
           <div className="row-copy">
             <strong>{t.schedule.hoursLabel}</strong>
             {isOvernight && schedule.enabled && <span>{t.schedule.overnightHint}</span>}
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span style={{ fontSize: 12, color: "var(--text-muted)" }}>{t.schedule.from}</span>
             <input
               type="time"
-              className="input tabular"
+              className="input time-input tabular"
               value={toTime(schedule.start_hour, schedule.start_minute)}
               onChange={(e) => {
                 const [h, m] = parseTime(e.target.value);
@@ -140,7 +140,7 @@ export function WorkScheduleView({ schedule, language, onChange }: Props) {
             <span style={{ fontSize: 12, color: "var(--text-muted)" }}>{t.schedule.to}</span>
             <input
               type="time"
-              className="input tabular"
+              className="input time-input tabular"
               value={toTime(schedule.end_hour, schedule.end_minute)}
               onChange={(e) => {
                 const [h, m] = parseTime(e.target.value);
@@ -177,10 +177,10 @@ export function WorkScheduleView({ schedule, language, onChange }: Props) {
                 value={brk.label}
                 onChange={(e) => updateBreak(brk.id, { label: e.target.value })}
               />
-              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                 <input
                   type="time"
-                  className="input tabular"
+                  className="input time-input tabular"
                   value={toTime(brk.start_hour, brk.start_minute)}
                   onChange={(e) => {
                     const [h, m] = parseTime(e.target.value);
@@ -190,14 +190,14 @@ export function WorkScheduleView({ schedule, language, onChange }: Props) {
                 <span style={{ color: "var(--text-muted)" }}>—</span>
                 <input
                   type="time"
-                  className="input tabular"
+                  className="input time-input tabular"
                   value={toTime(brk.end_hour, brk.end_minute)}
                   onChange={(e) => {
                     const [h, m] = parseTime(e.target.value);
                     updateBreak(brk.id, { end_hour: h, end_minute: m });
                   }}
                 />
-                <button className="btn btn-ghost" onClick={() => removeBreak(brk.id)}>
+                <button className="btn btn-ghost btn-xs" onClick={() => removeBreak(brk.id)}>
                   <Trash2 size={13} />
                 </button>
               </div>
