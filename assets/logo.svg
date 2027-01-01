@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <clipPath id="cortadoGlass">
+      <path d="M 288 242 L 736 242 Q 762 242 758 268 L 698 726 Q 689 794 622 794 L 402 794 Q 335 794 326 726 L 266 268 Q 262 242 288 242 Z"/>
+    </clipPath>
+    <mask id="cortadoCut">
+      <rect width="1024" height="1024" fill="#FFFFFF"/>
+      <path d="M 204 544 C 358 474 484 576 588 544 C 670 518 740 478 820 498" fill="none" stroke="#000000" stroke-width="52"/>
+      <circle cx="738" cy="258" r="88" fill="#000000"/>
+    </mask>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="220" fill="#141312"/>
+  <g clip-path="url(#cortadoGlass)" mask="url(#cortadoCut)">
+    <path d="M 180 180 L 844 180 L 844 498 C 740 478 670 518 588 544 C 484 576 358 474 204 544 L 180 544 Z" fill="#F4EFE6"/>
+    <path d="M 180 544 L 204 544 C 358 474 484 576 588 544 C 670 518 740 478 820 498 L 844 498 L 844 844 L 180 844 Z" fill="#C96428"/>
+  </g>
+  <circle cx="738" cy="258" r="58" fill="#22C55E"/>
+</svg>

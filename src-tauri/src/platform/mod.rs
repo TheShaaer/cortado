@@ -7,6 +7,9 @@ mod windows;
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunningProcess {
     pub process_name: String,
@@ -71,7 +74,7 @@ pub struct ActionOutcome {
     pub summary: String,
 }
 
-/// Cross-platform OS abstraction layer (Windows v0.2 complete; macOS trait-ready for v0.3).
+/// Cross-platform OS abstraction layer (Windows, macOS, and Linux).
 pub trait PlatformAdapter: Send + Sync {
     fn apply_process_anti_throttle(&self) -> bool;
     fn is_process_anti_throttle_active(&self) -> bool {
@@ -116,8 +119,12 @@ pub fn create_platform_adapter() -> Box<dyn PlatformAdapter> {
     {
         Box::new(macos::MacOsAdapter::new())
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
     {
-        panic!("Unsupported platform — Windows and macOS are supported targets.");
+        Box::new(linux::LinuxAdapter::new())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        panic!("Unsupported platform — Windows, macOS, and Linux are supported targets.");
     }
 }
