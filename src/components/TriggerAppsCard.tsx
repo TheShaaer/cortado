@@ -340,6 +340,9 @@ export function TriggerAppsCard({
                                 <option value="move_only">
                                   {t.safety.modes.move_only.title}
                                 </option>
+                                <option value="power_only">
+                                  {t.safety.modes.power_only.title}
+                                </option>
                               </select>
                             </div>
                           </div>

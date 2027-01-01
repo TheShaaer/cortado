@@ -585,16 +585,18 @@ textarea {
   transform: translateX(-15px);
 }
 
-/* Dropbox Dash Visual App Grid */
+/* Dropbox Dash Visual App Grid (QA-02: minmax(0, 1fr) prevents 760px overflow) */
 .app-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+  width: 100%;
+  min-width: 0;
 }
 
 @media (max-width: 640px) {
   .app-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -602,13 +604,15 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 9px 10px;
   border-radius: 9px;
   border: 1px solid var(--border);
   background: var(--bg-surface);
   transition: border-color 0.12s, background 0.12s;
   text-align: start;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .app-card:hover {
@@ -619,8 +623,13 @@ textarea {
 .app-card-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   min-width: 0;
+  flex: 1;
+}
+
+.app-card .btn {
+  flex-shrink: 0;
 }
 
 .app-card-meta {

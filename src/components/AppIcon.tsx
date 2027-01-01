@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+
 interface Props {
   iconDataUrl?: string | null;
   name: string;
@@ -26,9 +28,16 @@ function pickColor(seed: string): string {
 }
 
 export function AppIcon({ iconDataUrl, name, color, abbr, size = 32 }: Props) {
+  // QA-10: Recover cleanly to initials badge if a non-empty icon URL fails to decode
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [iconDataUrl]);
+
   const boxStyle = { width: size, height: size, borderRadius: Math.round(size * 0.25) };
 
-  if (iconDataUrl) {
+  if (iconDataUrl && !imgFailed) {
     return (
       <span className="app-icon-box" style={boxStyle}>
         <img
@@ -37,6 +46,7 @@ export function AppIcon({ iconDataUrl, name, color, abbr, size = 32 }: Props) {
           width={Math.round(size * 0.72)}
           height={Math.round(size * 0.72)}
           style={{ display: "block", objectFit: "contain" }}
+          onError={() => setImgFailed(true)}
         />
       </span>
     );

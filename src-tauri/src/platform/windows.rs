@@ -18,7 +18,7 @@ use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetDIBits,
     GetMonitorInfoW, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC,
-    HMONITOR, MONITORINFO,
+    HMONITOR, MONITORINFOEXW,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
@@ -39,10 +39,10 @@ use windows::Win32::System::StationsAndDesktops::{
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, ProcessPowerThrottling, QueryFullProcessImageNameW,
-    SetProcessInformation, PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetProcessInformation, OpenProcess, ProcessPowerThrottling,
+    QueryFullProcessImageNameW, SetProcessInformation, PROCESS_NAME_WIN32,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
@@ -395,7 +395,7 @@ impl WindowsAdapter {
         }
     }
 
-    fn send_absolute_mouse_move(x: i32, y: i32) {
+    fn send_absolute_mouse_move(x: i32, y: i32) -> bool {
         let (dx, dy) = Self::to_virtual_desktop_coords(x, y);
         let input = INPUT {
             r#type: INPUT_MOUSE,
@@ -410,12 +410,10 @@ impl WindowsAdapter {
                 },
             },
         };
-        unsafe {
-            SendInput(&[input], size_of::<INPUT>() as i32);
-        }
+        unsafe { SendInput(&[input], size_of::<INPUT>() as i32) == 1 }
     }
 
-    fn send_left_click() {
+    fn send_left_click() -> bool {
         let inputs = [
             INPUT {
                 r#type: INPUT_MOUSE,
@@ -444,12 +442,10 @@ impl WindowsAdapter {
                 },
             },
         ];
-        unsafe {
-            SendInput(&inputs, size_of::<INPUT>() as i32);
-        }
+        unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) == 2 }
     }
 
-    fn send_micro_scroll(delta: i32) {
+    fn send_micro_scroll(delta: i32) -> bool {
         let input = INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
@@ -463,9 +459,7 @@ impl WindowsAdapter {
                 },
             },
         };
-        unsafe {
-            SendInput(&[input], size_of::<INPUT>() as i32);
-        }
+        unsafe { SendInput(&[input], size_of::<INPUT>() as i32) == 1 }
     }
 
     fn move_cursor_smooth_with_yield(&self, from: CursorPos, to: CursorPos) -> Result<(), ()> {
@@ -498,7 +492,9 @@ impl WindowsAdapter {
             let ny = (inv * inv * from.y as f64 + 2.0 * inv * ease * mid_y + ease * ease * to.y as f64)
                 .round() as i32;
 
-            Self::send_absolute_mouse_move(nx, ny);
+            if !Self::send_absolute_mouse_move(nx, ny) {
+                return Err(());
+            }
             expected = CursorPos { x: nx, y: ny };
             thread::sleep(Duration::from_millis(rng.gen_range(10..=16)));
         }
@@ -603,16 +599,20 @@ unsafe extern "system" fn enum_monitors_proc(
     lparam: LPARAM,
 ) -> BOOL {
     let list = &mut *(lparam.0 as *mut Vec<MonitorInfo>);
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if GetMonitorInfoW(hmonitor, &mut info).as_bool() {
+    let mut info: MONITORINFOEXW = zeroed();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    if GetMonitorInfoW(hmonitor, &mut info.monitorInfo as *mut _).as_bool() {
         let idx = list.len();
-        let is_primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
-        let r = info.rcMonitor;
+        let is_primary = (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        let r = info.monitorInfo.rcMonitor;
         let w = r.right - r.left;
         let h = r.bottom - r.top;
+        let dev_len = info
+            .szDevice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(info.szDevice.len());
+        let device_id = String::from_utf16_lossy(&info.szDevice[..dev_len]);
         let label = if is_primary {
             format!("Display {} (Primary • {}×{})", idx + 1, w, h)
         } else {
@@ -620,6 +620,7 @@ unsafe extern "system" fn enum_monitors_proc(
         };
         list.push(MonitorInfo {
             index: idx,
+            device_id,
             label,
             is_primary,
             x: r.left,
@@ -646,6 +647,28 @@ impl PlatformAdapter for WindowsAdapter {
                 size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
             )
             .is_ok()
+        }
+    }
+
+    fn is_process_anti_throttle_active(&self) -> bool {
+        unsafe {
+            let mut state = PROCESS_POWER_THROTTLING_STATE {
+                Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ..Default::default()
+            };
+            if GetProcessInformation(
+                GetCurrentProcess(),
+                ProcessPowerThrottling,
+                (&mut state as *mut PROCESS_POWER_THROTTLING_STATE).cast(),
+                size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            )
+            .is_ok()
+            {
+                (state.ControlMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0
+                    && (state.StateMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) == 0
+            } else {
+                false
+            }
         }
     }
 
@@ -836,15 +859,19 @@ impl PlatformAdapter for WindowsAdapter {
     }
 
     fn get_idle_duration_ms(&self) -> u64 {
+        self.get_idle_duration_checked().unwrap_or(0)
+    }
+
+    fn get_idle_duration_checked(&self) -> Option<u64> {
         unsafe {
             let mut lii = LASTINPUTINFO {
                 cbSize: size_of::<LASTINPUTINFO>() as u32,
                 dwTime: 0,
             };
             if GetLastInputInfo(&mut lii).as_bool() {
-                GetTickCount().wrapping_sub(lii.dwTime) as u64
+                Some(GetTickCount().wrapping_sub(lii.dwTime) as u64)
             } else {
-                0
+                None
             }
         }
     }
@@ -862,17 +889,8 @@ impl PlatformAdapter for WindowsAdapter {
 
     fn inspect_point_safety(&self, x: i32, y: i32) -> SafeSpotInspection {
         let window_class = Self::window_class_at_point(x, y);
-        if window_class == "Progman" || window_class == "WorkerW" {
-            return SafeSpotInspection {
-                x,
-                y,
-                is_safe: true,
-                control_type: "Desktop".to_string(),
-                window_class,
-                reason: "Empty Windows desktop surface".to_string(),
-            };
-        }
 
+        // Inspect via Windows UI Automation (COM) — ALWAYS Fail-Closed if UIA fails or reports interactive controls!
         unsafe {
             let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
             let should_uninit = com_hr.is_ok();
@@ -907,18 +925,15 @@ impl PlatformAdapter for WindowsAdapter {
             }
         }
 
-        let fallback_safe = window_class == "Shell_TrayWnd";
+        // Fail-Closed (QA-04): If UI Automation cannot inspect the target, never click blindly.
         SafeSpotInspection {
             x,
             y,
-            is_safe: fallback_safe,
-            control_type: "Unknown".to_string(),
+            is_safe: false,
+            control_type: "Unverified".to_string(),
             window_class,
-            reason: if fallback_safe {
-                "Empty taskbar shell area".to_string()
-            } else {
-                "Could not verify empty space; avoiding click".to_string()
-            },
+            reason: "UI Automation could not verify empty space; fail-closed avoiding click"
+                .to_string(),
         }
     }
 
@@ -926,13 +941,20 @@ impl PlatformAdapter for WindowsAdapter {
         let mut candidates: Vec<(i32, i32)> = Vec::new();
         let monitors = self.list_monitors();
 
-        // If user selected a specific monitor, probe safe bottom-strip & margin coordinates on that monitor first
+        // QA-08: When user explicitly pinned a preferred monitor, restrict candidates strictly to that display
         if let Some(idx) = preferred_monitor {
             if let Some(m) = monitors.get(idx) {
                 let tb_y = m.y + m.height - 20;
-                for pct in [70, 76, 64, 80, 20] {
+                for pct in [70, 76, 64, 80, 56, 20, 14] {
                     candidates.push((m.x + (m.width * pct / 100), tb_y));
                 }
+                for (x, y) in candidates {
+                    let inspection = self.inspect_point_safety(x, y);
+                    if inspection.is_safe {
+                        return Some(inspection);
+                    }
+                }
+                return None;
             }
         }
 
@@ -967,6 +989,16 @@ impl PlatformAdapter for WindowsAdapter {
         preferred_monitor: Option<usize>,
     ) -> DryRunResult {
         match mode {
+            ActionMode::PowerOnly => DryRunResult {
+                mode: ActionMode::PowerOnly,
+                would_click: false,
+                target_x: None,
+                target_y: None,
+                control_type: "PowerAssertion".to_string(),
+                window_class: "None".to_string(),
+                summary: "Dry-run: Power-only keep-awake (zero mouse or keyboard input)."
+                    .to_string(),
+            },
             ActionMode::MoveOnly => DryRunResult {
                 mode: ActionMode::MoveOnly,
                 would_click: false,
@@ -974,7 +1006,8 @@ impl PlatformAdapter for WindowsAdapter {
                 target_y: self.get_cursor_pos().map(|p| p.y),
                 control_type: "CursorArc".to_string(),
                 window_class: "None".to_string(),
-                summary: "Dry-run: Smooth curved Bezier cursor move & return (0 clicks).".to_string(),
+                summary: "Dry-run: Smooth curved Bezier cursor move & return (0 clicks)."
+                    .to_string(),
             },
             ActionMode::MicroScroll => DryRunResult {
                 mode: ActionMode::MicroScroll,
@@ -983,22 +1016,32 @@ impl PlatformAdapter for WindowsAdapter {
                 target_y: self.get_cursor_pos().map(|p| p.y),
                 control_type: "Wheel".to_string(),
                 window_class: "ActiveWindow".to_string(),
-                summary: "Dry-run: Subtle +1 / -1 wheel micro-scroll without moving cursor.".to_string(),
+                summary: "Dry-run: Subtle +1 / -1 wheel micro-scroll without moving cursor."
+                    .to_string(),
             },
             ActionMode::PinnedSafeSpot => {
                 if let Some(sp) = safe_point {
                     let check = self.inspect_point_safety(sp.x, sp.y);
+                    // QA-03: Never report would_click=true for an interactive or unverified control!
+                    let summary = if check.is_safe {
+                        format!(
+                            "Dry-run verified: pinned spot ({}, {}) is safe — {}",
+                            sp.x, sp.y, check.reason
+                        )
+                    } else {
+                        format!(
+                            "Dry-run rejected: pinned spot ({}, {}) is unsafe — {}",
+                            sp.x, sp.y, check.reason
+                        )
+                    };
                     DryRunResult {
                         mode: ActionMode::PinnedSafeSpot,
-                        would_click: true,
+                        would_click: check.is_safe,
                         target_x: Some(sp.x),
                         target_y: Some(sp.y),
                         control_type: check.control_type,
                         window_class: check.window_class,
-                        summary: format!(
-                            "Dry-run: Would click pinned spot ({}, {}) — {}",
-                            sp.x, sp.y, check.reason
-                        ),
+                        summary,
                     }
                 } else {
                     DryRunResult {
@@ -1008,8 +1051,9 @@ impl PlatformAdapter for WindowsAdapter {
                         target_y: None,
                         control_type: "Unset".to_string(),
                         window_class: "None".to_string(),
-                        summary: "Dry-run: No pinned spot set yet — would safely fall back to move-only."
-                            .to_string(),
+                        summary:
+                            "Dry-run: No pinned spot set yet — would safely fall back to move-only."
+                                .to_string(),
                     }
                 }
             }
@@ -1035,8 +1079,9 @@ impl PlatformAdapter for WindowsAdapter {
                         target_y: None,
                         control_type: "FallbackMoveOnly".to_string(),
                         window_class: "None".to_string(),
-                        summary: "Dry-run: No empty space verified right now — would fall back to move-only."
-                            .to_string(),
+                        summary:
+                            "Dry-run: No empty space verified right now — would fall back to move-only."
+                                .to_string(),
                     }
                 }
             }
@@ -1051,6 +1096,16 @@ impl PlatformAdapter for WindowsAdapter {
         return_cursor: bool,
         preferred_monitor: Option<usize>,
     ) -> ActionOutcome {
+        if *mode == ActionMode::PowerOnly {
+            return ActionOutcome {
+                performed: true,
+                yielded_to_user: false,
+                clicks_sent: 0,
+                summary: "Power-only mode: OS keep-awake active (no mouse or keyboard input)."
+                    .to_string(),
+            };
+        }
+
         let Some(origin) = self.get_cursor_pos() else {
             return ActionOutcome {
                 performed: false,
@@ -1064,11 +1119,20 @@ impl PlatformAdapter for WindowsAdapter {
         let clicks = click_count.clamp(1, 5);
 
         match mode {
+            ActionMode::PowerOnly => unreachable!(),
+
             ActionMode::MicroScroll => {
-                // Subtle +1 then -1 micro-notch (keeps scroll position unchanged while resetting OS idle)
-                Self::send_micro_scroll(20);
+                let up_ok = Self::send_micro_scroll(20);
                 thread::sleep(Duration::from_millis(rng.gen_range(90..=140)));
-                Self::send_micro_scroll(-20);
+                let down_ok = Self::send_micro_scroll(-20);
+                if !up_ok && !down_ok {
+                    return ActionOutcome {
+                        performed: false,
+                        yielded_to_user: false,
+                        clicks_sent: 0,
+                        summary: "OS denied micro-scroll input (UIPI / elevated window).".to_string(),
+                    };
+                }
                 ActionOutcome {
                     performed: true,
                     yielded_to_user: false,
@@ -1131,6 +1195,20 @@ impl PlatformAdapter for WindowsAdapter {
                     y: sp.y + rng.gen_range(-2..=2),
                 };
 
+                // QA-03: Validate target before moving (fail-closed if covered by an interactive window!)
+                let precheck = self.inspect_point_safety(target.x, target.y);
+                if !precheck.is_safe {
+                    return ActionOutcome {
+                        performed: false,
+                        yielded_to_user: false,
+                        clicks_sent: 0,
+                        summary: format!(
+                            "Blocked unsafe pinned click at ({}, {}): {}",
+                            target.x, target.y, precheck.reason
+                        ),
+                    };
+                }
+
                 if self.move_cursor_smooth_with_yield(origin, target).is_err() {
                     return ActionOutcome {
                         performed: false,
@@ -1152,7 +1230,25 @@ impl PlatformAdapter for WindowsAdapter {
                             };
                         }
                     }
-                    Self::send_left_click();
+                    // QA-03 / QA-04: Revalidate at dispatch right before each click!
+                    let live_check = self.inspect_point_safety(target.x, target.y);
+                    if !live_check.is_safe {
+                        if return_cursor {
+                            let _ = self.move_cursor_smooth_with_yield(target, origin);
+                        }
+                        return ActionOutcome {
+                            performed: sent > 0,
+                            yielded_to_user: false,
+                            clicks_sent: sent,
+                            summary: format!(
+                                "Aborted pinned click on dispatch recheck ({}, {}): {}",
+                                target.x, target.y, live_check.reason
+                            ),
+                        };
+                    }
+                    if !Self::send_left_click() {
+                        break;
+                    }
                     sent += 1;
                     if i + 1 < clicks {
                         thread::sleep(Duration::from_millis(rng.gen_range(110..=190)));
@@ -1163,7 +1259,7 @@ impl PlatformAdapter for WindowsAdapter {
 
                 if return_cursor && self.move_cursor_smooth_with_yield(target, origin).is_err() {
                     return ActionOutcome {
-                        performed: true,
+                        performed: sent > 0,
                         yielded_to_user: true,
                         clicks_sent: sent,
                         summary: format!(
@@ -1174,13 +1270,17 @@ impl PlatformAdapter for WindowsAdapter {
                 }
 
                 ActionOutcome {
-                    performed: true,
+                    performed: sent > 0,
                     yielded_to_user: false,
                     clicks_sent: sent,
-                    summary: format!(
-                        "Safe click x{sent} at pinned spot ({}, {}) — cursor restored.",
-                        sp.x, sp.y
-                    ),
+                    summary: if sent > 0 {
+                        format!(
+                            "Safe click x{sent} at verified pinned spot ({}, {}) — cursor restored.",
+                            sp.x, sp.y
+                        )
+                    } else {
+                        "OS denied click input (UIPI / elevated window).".to_string()
+                    },
                 }
             }
 
@@ -1212,7 +1312,25 @@ impl PlatformAdapter for WindowsAdapter {
                                 };
                             }
                         }
-                        Self::send_left_click();
+                        // QA-04: Revalidate target immediately before each click to catch overlays/popups
+                        let live_check = self.inspect_point_safety(target.x, target.y);
+                        if !live_check.is_safe {
+                            if return_cursor {
+                                let _ = self.move_cursor_smooth_with_yield(target, origin);
+                            }
+                            return ActionOutcome {
+                                performed: sent > 0,
+                                yielded_to_user: false,
+                                clicks_sent: sent,
+                                summary: format!(
+                                    "Aborted auto-safe click on dispatch recheck ({}, {}): {}",
+                                    target.x, target.y, live_check.reason
+                                ),
+                            };
+                        }
+                        if !Self::send_left_click() {
+                            break;
+                        }
                         sent += 1;
                         if i + 1 < clicks {
                             thread::sleep(Duration::from_millis(rng.gen_range(110..=190)));
@@ -1223,7 +1341,7 @@ impl PlatformAdapter for WindowsAdapter {
 
                     if return_cursor && self.move_cursor_smooth_with_yield(target, origin).is_err() {
                         return ActionOutcome {
-                            performed: true,
+                            performed: sent > 0,
                             yielded_to_user: true,
                             clicks_sent: sent,
                             summary: format!(
@@ -1234,13 +1352,17 @@ impl PlatformAdapter for WindowsAdapter {
                     }
 
                     ActionOutcome {
-                        performed: true,
+                        performed: sent > 0,
                         yielded_to_user: false,
                         clicks_sent: sent,
-                        summary: format!(
-                            "Auto-safe click x{sent} on verified {} at ({}, {}).",
-                            spot.control_type, spot.x, spot.y
-                        ),
+                        summary: if sent > 0 {
+                            format!(
+                                "Auto-safe click x{sent} on verified {} at ({}, {}).",
+                                spot.control_type, spot.x, spot.y
+                            )
+                        } else {
+                            "OS denied click input (UIPI / elevated window).".to_string()
+                        },
                     }
                 } else {
                     let mut fallback = self.perform_safe_action(

@@ -2,7 +2,8 @@ export type ActionMode =
   | "auto_empty_space"
   | "pinned_safe_spot"
   | "micro_scroll"
-  | "move_only";
+  | "move_only"
+  | "power_only";
 
 export type EnginePhase =
   | "dormant"
@@ -87,6 +88,7 @@ export interface AppConfig {
   low_battery_threshold_pct: number;
   meeting_mode_guard: boolean;
   preferred_monitor_index: number | null;
+  preferred_monitor_id?: string | null;
   monochrome_tray_icon: boolean;
 }
 
@@ -124,6 +126,7 @@ export interface EngineSnapshot {
   pre_cap_warning_mins: number | null;
   presentation_remaining_secs: number;
   meeting_detected: boolean;
+  meeting_suppression_active?: boolean;
   battery_percent: number | null;
   on_battery: boolean;
   nudges_today: number;
@@ -143,6 +146,7 @@ export interface RunningProcess {
 
 export interface MonitorInfo {
   index: number;
+  device_id?: string;
   label: string;
   is_primary: boolean;
   x: number;

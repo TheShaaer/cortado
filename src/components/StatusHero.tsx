@@ -14,6 +14,7 @@ import { AppIcon } from "./AppIcon";
 
 interface Props {
   snapshot: EngineSnapshot;
+  meetingGuardEnabled: boolean;
   language: Language;
   dryRun: DryRunResult | null;
   onTogglePause: () => void;
@@ -30,6 +31,7 @@ function fmtMMSS(totalSecs: number): string {
 
 export function StatusHero({
   snapshot,
+  meetingGuardEnabled,
   language,
   dryRun,
   onTogglePause,
@@ -86,7 +88,8 @@ export function StatusHero({
         </div>
       )}
 
-      {snapshot.meeting_detected && (
+      {/* QA-01: Only claim clicks are suppressed when Meeting Guard is actually enabled */}
+      {snapshot.meeting_detected && meetingGuardEnabled && (
         <div className="notice blue">
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <Video size={14} />
@@ -156,11 +159,12 @@ export function StatusHero({
           )}
         </div>
 
+        {/* QA-11: Distinct green vs amber badge tone based on whether dryRun.would_click is true */}
         {dryRun && (
-          <div className="notice" style={{ marginTop: 10 }}>
+          <div className={`notice ${dryRun.would_click ? "" : "amber"}`} style={{ marginTop: 10 }}>
             <span dir="ltr">{dryRun.summary}</span>
             {dryRun.target_x !== null && dryRun.target_y !== null && (
-              <span className="badge green tabular" dir="ltr">
+              <span className={`badge ${dryRun.would_click ? "green" : "amber"} tabular`} dir="ltr">
                 ({dryRun.target_x}, {dryRun.target_y}) • {dryRun.control_type}
               </span>
             )}

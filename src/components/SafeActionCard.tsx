@@ -39,6 +39,7 @@ export function SafeActionCard({
     "pinned_safe_spot",
     "micro_scroll",
     "move_only",
+    "power_only",
   ];
   const thresholdMins = Math.max(1, Math.round(config.idle_threshold_secs / 60));
 
@@ -161,7 +162,11 @@ export function SafeActionCard({
             {[1, 2, 3].map((c) => (
               <button
                 key={c}
-                disabled={config.action_mode === "move_only" || config.action_mode === "micro_scroll"}
+                disabled={
+                  config.action_mode === "move_only" ||
+                  config.action_mode === "micro_scroll" ||
+                  config.action_mode === "power_only"
+                }
                 className={`chip-opt ${config.click_count === c ? "selected" : ""}`}
                 onClick={() => onChange({ click_count: c })}
               >
@@ -178,11 +183,18 @@ export function SafeActionCard({
           <select
             className="select"
             value={config.preferred_monitor_index === null ? "auto" : String(config.preferred_monitor_index)}
-            onChange={(e) =>
-              onChange({
-                preferred_monitor_index: e.target.value === "auto" ? null : Number(e.target.value),
-              })
-            }
+            onChange={(e) => {
+              if (e.target.value === "auto") {
+                onChange({ preferred_monitor_index: null, preferred_monitor_id: null });
+              } else {
+                const idx = Number(e.target.value);
+                const found = monitors.find((m) => m.index === idx);
+                onChange({
+                  preferred_monitor_index: idx,
+                  preferred_monitor_id: found?.device_id ?? null,
+                });
+              }
+            }}
           >
             <option value="auto">{t.safety.monitorAuto}</option>
             {monitors.map((m) => (

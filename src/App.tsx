@@ -61,6 +61,7 @@ const DEFAULT_CONFIG: AppConfig = {
   low_battery_threshold_pct: 20,
   meeting_mode_guard: true,
   preferred_monitor_index: null,
+  preferred_monitor_id: null,
   monochrome_tray_icon: false,
 };
 
@@ -80,6 +81,7 @@ const DEFAULT_SNAPSHOT: EngineSnapshot = {
   pre_cap_warning_mins: null,
   presentation_remaining_secs: 0,
   meeting_detected: false,
+  meeting_suppression_active: false,
   battery_percent: null,
   on_battery: false,
   nudges_today: 0,
@@ -142,6 +144,15 @@ export default function App() {
       if (unlisten) unlisten();
     };
   }, []);
+
+  // QA-08: Refresh monitor list whenever user opens Preferences so hot-plugged displays stay accurate
+  useEffect(() => {
+    if (tab === "safety" && isTauriEnv()) {
+      void invoke<MonitorInfo[]>("list_monitors")
+        .then(setMonitors)
+        .catch(() => {});
+    }
+  }, [tab]);
 
   const persistConfig = useCallback(
     async (next: AppConfig, toastMsg?: string) => {
@@ -315,6 +326,11 @@ export default function App() {
       const inspected = await invoke<SafeSpotInspection>("capture_safe_spot_delayed", {
         delaySecs: 3,
       });
+      // QA-03: Reject saving unsafe interactive controls on both frontend & backend
+      if (!inspected.is_safe) {
+        showToast(`${t.toasts.spotRejected} (${inspected.control_type})`);
+        return inspected;
+      }
       const updated = await invoke<AppConfig>("save_safe_spot", {
         spot: {
           x: inspected.x,
@@ -328,6 +344,7 @@ export default function App() {
       return inspected;
     } catch (err) {
       console.error("Failed to capture safe spot:", err);
+      showToast(t.toasts.spotRejected);
       return null;
     }
   };
@@ -381,7 +398,7 @@ export default function App() {
               </span>
               <span className="brand-title">Cortado</span>
             </div>
-            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>v0.2</span>
+            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>v0.2.1</span>
           </div>
 
           <nav className="nav-stack">
@@ -471,6 +488,7 @@ export default function App() {
         {tab === "overview" && (
           <StatusHero
             snapshot={snapshot}
+            meetingGuardEnabled={config.meeting_mode_guard}
             language={lang}
             dryRun={dryRun}
             onTogglePause={handleTogglePause}

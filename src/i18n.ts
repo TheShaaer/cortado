@@ -154,6 +154,10 @@ export const TRANSLATIONS = {
           title: "حركة فقط",
           desc: "قوس حركة ناعم بدون أي ضغطات نهائياً.",
         },
+        power_only: {
+          title: "طاقة فقط (بدون لمس الماوس)",
+          desc: "يبقي الجهاز صاحياً عبر النظام فقط دون أي حركة أو ضغط.",
+        },
       },
       monitorLabel: "الشاشة المفضلة للمكان الفاضي",
       monitorAuto: "تلقائي (الشاشة الأساسية)",
@@ -193,6 +197,7 @@ export const TRANSLATIONS = {
       imported: "تم استيراد الإعدادات بنجاح",
       importErr: "تنسيق JSON غير صالح",
       spotSaved: "تم تثبيت النقطة الآمنة",
+      spotRejected: "تم رفض النقطة — العنصر تفاعلي أو غير آمن",
     },
   },
   en: {
@@ -348,6 +353,10 @@ export const TRANSLATIONS = {
           title: "Move Only",
           desc: "Smooth curved Bezier cursor move with zero clicks.",
         },
+        power_only: {
+          title: "Power Only (No Input)",
+          desc: "OS keep-awake assertion only — leaves mouse & keyboard untouched.",
+        },
       },
       monitorLabel: "Preferred Display for Auto Safe Spot",
       monitorAuto: "Auto (Primary Display)",
@@ -387,6 +396,7 @@ export const TRANSLATIONS = {
       imported: "Configuration imported",
       importErr: "Invalid JSON format",
       spotSaved: "Safe spot pinned",
+      spotRejected: "Spot rejected — interactive or unverified control",
     },
   },
 } as const;

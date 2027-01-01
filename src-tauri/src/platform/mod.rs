@@ -26,6 +26,8 @@ pub struct CursorPos {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonitorInfo {
     pub index: usize,
+    #[serde(default)]
+    pub device_id: String,
     pub label: String,
     pub is_primary: bool,
     pub x: i32,
@@ -72,6 +74,9 @@ pub struct ActionOutcome {
 /// Cross-platform OS abstraction layer (Windows v0.2 complete; macOS trait-ready for v0.3).
 pub trait PlatformAdapter: Send + Sync {
     fn apply_process_anti_throttle(&self) -> bool;
+    fn is_process_anti_throttle_active(&self) -> bool {
+        false
+    }
     fn set_execution_keep_awake(&self, system: bool, display: bool) -> bool;
     fn is_session_locked(&self) -> bool;
     fn get_power_status(&self) -> PowerStatus;
@@ -80,6 +85,9 @@ pub trait PlatformAdapter: Send + Sync {
     fn list_monitors(&self) -> Vec<MonitorInfo>;
     fn list_running_processes(&self, include_icons: bool) -> Vec<RunningProcess>;
     fn get_idle_duration_ms(&self) -> u64;
+    fn get_idle_duration_checked(&self) -> Option<u64> {
+        Some(self.get_idle_duration_ms())
+    }
     fn get_cursor_pos(&self) -> Option<CursorPos>;
     fn inspect_point_safety(&self, x: i32, y: i32) -> SafeSpotInspection;
     fn find_auto_safe_point(&self, preferred_monitor: Option<usize>) -> Option<SafeSpotInspection>;

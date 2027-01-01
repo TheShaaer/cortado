@@ -37,13 +37,15 @@ async function run() {
   );
 
   let browser;
+  if (SCREENSHOT_DIR) fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
   try {
     await waitForServer(BASE_URL);
     console.log("[E2E] Vite server ready:", BASE_URL);
 
-    // Launch real Microsoft Edge (same Chromium/WebView2 engine as Tauri on Windows)
+    // Edge remains the default. This exercises the web UI with mocked IPC.
+    const executablePath = process.env.E2E_BROWSER_PATH;
     browser = await chromium.launch({
-      channel: "msedge",
+      ...(executablePath ? { executablePath } : { channel: "msedge" }),
       headless: true,
     });
 
@@ -129,7 +131,7 @@ async function run() {
         },
         monitors: [
           { index: 0, label: "Display 1 (Primary • 1920×1080)", is_primary: true, x: 0, y: 0, width: 1920, height: 1080 },
-          { index: 1, label: "Display 2 (2560×1440)", is_primary: false, x: 1920, y: 0, width: 2560, height: 1440 },
+          { index: 1, label: "Display 2 (2560×1440)", is_primary: false, x: -2560, y: -120, width: 2560, height: 1440 },
         ],
         runningProcs: [
           { process_name: "Code.exe", display_name: "Visual Studio Code", exe_path: "C:\\Code.exe", icon_data_url: iconUrl, has_window: true, pid: 101 },
@@ -139,20 +141,43 @@ async function run() {
         ],
       };
 
-      const listeners = new Map();
+      const callbacks = new Map();
+      const subscriptions = new Map();
+      const calls = [];
+      let nextId = 0;
+      let dryRunOverride = null;
+      window.testBackend = {
+        state,
+        calls,
+        setDryRun: (result) => { dryRunOverride = result; },
+        emitSnapshot: (patch) => {
+          Object.assign(state.snapshot, patch);
+          for (const [id, subscription] of subscriptions) {
+            if (subscription.event === "engine-state") {
+              callbacks.get(subscription.handler)?.({
+                id, event: subscription.event, payload: structuredClone(state.snapshot),
+              });
+            }
+          }
+        },
+      };
       window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
-        unregisterListener: () => {},
+        unregisterListener: (_event, id) => subscriptions.delete(id),
       };
       window.__TAURI_INTERNALS__ = {
         transformCallback: (fn) => {
-          const id = Math.floor(Math.random() * 1e9);
-          listeners.set(id, fn);
+          const id = ++nextId;
+          callbacks.set(id, fn);
           return id;
         },
         invoke: async (cmd, args = {}) => {
+          calls.push({ cmd, args: structuredClone(args) });
           switch (cmd) {
-            case "plugin:event|listen":
-              return 1;
+            case "plugin:event|listen": {
+              const id = ++nextId;
+              subscriptions.set(id, args);
+              return id;
+            }
             case "plugin:event|unlisten":
               return null;
             case "get_config":
@@ -174,7 +199,7 @@ async function run() {
             case "list_monitors":
               return structuredClone(state.monitors);
             case "dry_run_safe_action":
-              return {
+              return dryRunOverride ?? {
                 mode: args.mode || state.config.action_mode,
                 would_click: true,
                 target_x: 1310,
@@ -197,7 +222,7 @@ async function run() {
               state.snapshot.activity_log = [];
               return structuredClone(state.snapshot);
             default:
-              return null;
+              throw new Error(`Unexpected mock IPC command: ${cmd}`);
           }
         },
       };
@@ -237,7 +262,7 @@ async function run() {
     await page.locator(".mini-status").getByText("متوقف مؤقتاً").waitFor();
     await page.locator(".status-top").getByRole("button", { name: "استئناف" }).click();
 
-    console.log("[E2E] PASS 1/5: Overview, RTL, Dry-Run, Weekly Chart, Presentation Timer, Pause/Resume");
+    console.log("[E2E] PASS 1/8: Overview, RTL, Dry-Run, Weekly Chart, Presentation Timer, Pause/Resume");
 
     // 2. Apps & Visual Icon Picker + Per-App Profiles + Presets
     await page.locator(".sidebar").getByRole("button", { name: /التطبيقات/ }).click();
@@ -274,19 +299,23 @@ async function run() {
       await page.screenshot({ path: path.join(SCREENSHOT_DIR, "03_my_apps_profile.png") });
     }
 
-    console.log("[E2E] PASS 2/5: Visual App Picker w/ Icons, Presets, Frontmost-Only, Per-App Profiles");
+    console.log("[E2E] PASS 2/8: Visual App Picker w/ Icons, Presets, Frontmost-Only, Per-App Profiles");
 
     // 3. Work Hours & Blackout Breaks (Tier 2 #17)
     await page.locator(".sidebar").getByRole("button", { name: /ساعات العمل/ }).click();
     await page.getByRole("button", { name: "الأحد – الخميس" }).click();
     await page.getByRole("button", { name: "إضافة استراحة" }).click();
     await page.locator("input[value='استراحة الغداء']").waitFor();
+    const schedule = await page.evaluate(() => window.testBackend.state.config.work_schedule);
+    assert.deepEqual(schedule.days, [true, true, true, true, false, false, true]);
+    assert.equal(schedule.breaks.length, 1);
+    assert.equal(schedule.breaks[0].label, "استراحة الغداء");
 
     if (SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(SCREENSHOT_DIR, "04_work_hours_breaks.png") });
     }
 
-    console.log("[E2E] PASS 3/5: Work Hours Presets & Blackout Breaks");
+    console.log("[E2E] PASS 3/8: Work Hours Presets & Blackout Breaks");
 
     // 4. Preferences, Multi-Monitor, Guards, JSON Export/Import & Theme/Language Toggle
     await page.locator(".sidebar").getByRole("button", { name: /الإعدادات والأمان/ }).click();
@@ -294,6 +323,8 @@ async function run() {
     await page.getByText("مكان فاضي تلقائي").click();
     const monitorOpts = await page.locator("select").first().locator("option").count();
     assert.equal(monitorOpts, 3, "Expected Auto + 2 monitors in multi-monitor selector");
+    await page.locator("select").first().selectOption("1");
+    assert.equal(await page.evaluate(() => window.testBackend.state.config.preferred_monitor_index), 1);
 
     // Test JSON Import roundtrip (Tier 2 #24)
     await page.getByRole("button", { name: "استيراد JSON" }).click();
@@ -310,7 +341,7 @@ async function run() {
       await page.screenshot({ path: path.join(SCREENSHOT_DIR, "05_prefs_en_light.png") });
     }
 
-    console.log("[E2E] PASS 4/5: Safe Modes, Multi-Monitor, JSON Import, EN LTR & Light Theme");
+    console.log("[E2E] PASS 4/8: Safe Modes, Multi-Monitor, JSON Import, EN LTR & Light Theme");
 
     // 5. Local Activity Log
     await page.locator(".sidebar").getByRole("button", { name: /Log/ }).click();
@@ -318,10 +349,88 @@ async function run() {
     await page.getByRole("button", { name: "Clear" }).click();
     await page.getByText("No activity logged yet.").waitFor();
 
-    console.log("[E2E] PASS 5/5: Activity Log & Clear");
+    console.log("[E2E] PASS 5/8: Activity Log & Clear");
+
+    // Verify live engine-state events and the negative dry-run result through the UI.
+    await page.locator(".sidebar").getByRole("button", { name: /Status/ }).click();
+    await page.evaluate(() => window.testBackend.emitSnapshot({
+      phase: "armed", idle_secs: 20, remaining_secs: 25, meeting_detected: true,
+    }));
+    await page.getByText("Camera/mic active — clicks suppressed automatically").waitFor();
+    assert.equal(await page.locator(".status-time").textContent(), "00:25");
+    await page.evaluate(() => window.testBackend.emitSnapshot({
+      phase: "in_break", idle_secs: 21, meeting_detected: false,
+    }));
+    await page.locator(".notice.blue").waitFor({ state: "detached" });
+    await page.locator(".mini-status").getByText("On Break", { exact: true }).waitFor();
+    assert.equal(await page.locator(".status-time").textContent(), "00:21");
+    await page.evaluate(() => window.testBackend.setDryRun({
+      mode: "auto_empty_space", would_click: false, target_x: null, target_y: null,
+      control_type: "FallbackMoveOnly", window_class: "None",
+      summary: "No empty space verified — would fall back to move-only.",
+    }));
+    const beforePreview = await page.evaluate(() => window.testBackend.calls.length);
+    await page.locator(".status-top .btn").nth(1).click();
+    await page.getByText("No empty space verified — would fall back to move-only.").waitFor();
+    assert.equal(await page.locator(".notice .badge").count(), 0);
+    assert.deepEqual(await page.evaluate((offset) => window.testBackend.calls.slice(offset), beforePreview),
+      [{ cmd: "dry_run_safe_action", args: { mode: "auto_empty_space" } }]);
+    console.log("[E2E] PASS 6/8: Engine events, meeting and blackout rendering, read-only dry-run IPC");
+
+    // Verify actual PNG decode, the null-icon fallback, and responsive grid layout.
+    await page.locator(".sidebar").getByRole("button", { name: /^Apps/ }).click();
+    await page.getByRole("button", { name: "Running Apps", exact: true }).click();
+    await page.getByText("Google Chrome").waitFor();
+    await page.waitForFunction(() => [...document.querySelectorAll(".app-grid img")]
+      .every((img) => img.complete && img.naturalWidth === 32 && img.naturalHeight === 32));
+    await page.getByText("Show background processes").click();
+    await page.locator(".app-card", { hasText: "bgworker" }).locator(".app-icon-fallback").waitFor();
+    const overflowingWidths = [];
+    const regressions = [];
+    for (const [width, height, columns] of [[880, 640, 2], [760, 540, 2], [640, 540, 1]]) {
+      await page.setViewportSize({ width, height });
+      const layout = await page.locator(".app-grid").evaluate((grid) => ({
+        columns: getComputedStyle(grid).gridTemplateColumns.split(" ").length,
+        right: grid.getBoundingClientRect().right,
+        left: grid.getBoundingClientRect().left,
+        scrollWidth: grid.scrollWidth,
+        clientWidth: grid.clientWidth,
+      }));
+      assert.equal(layout.columns, columns, `Unexpected grid at ${width}px`);
+      if (layout.left < 0 || layout.right > width + 1 || layout.scrollWidth > layout.clientWidth + 1) {
+        overflowingWidths.push(width);
+        if (SCREENSHOT_DIR) {
+          await page.screenshot({ path: path.join(SCREENSHOT_DIR, `06_apps_overflow_${width}.png`) });
+        }
+      }
+      console.log(`[E2E] Grid at ${width}×${height}: ${JSON.stringify(layout)}`);
+    }
+    if (overflowingWidths.length > 0) {
+      regressions.push(`Running Apps grid overflows at widths: ${overflowingWidths.join(", ")}`);
+    } else {
+      console.log("[E2E] PASS 7/8: PNG decode/fallback and responsive layout");
+    }
+
+    // Visible activity alone cannot justify a claim that an opted-out guard is suppressing clicks.
+    await page.locator(".sidebar").getByRole("button", { name: /Preferences/ }).click();
+    const guardRow = page.locator(".row-item", { hasText: "Meeting Guard (Camera / Mic)" });
+    await guardRow.getByRole("checkbox").uncheck();
+    assert.equal(await page.evaluate(() => window.testBackend.state.config.meeting_mode_guard), false);
+    await page.locator(".sidebar").getByRole("button", { name: /Status/ }).click();
+    await page.evaluate(() => window.testBackend.emitSnapshot({
+      phase: "armed", meeting_detected: true, remaining_secs: 15,
+    }));
+    await page.getByText("00:15", { exact: true }).waitFor();
+    const unsupportedClaim = await page.getByText("Camera/mic active — clicks suppressed automatically").count();
+    if (unsupportedClaim > 0) {
+      regressions.push("Meeting banner claims clicks are suppressed with the Meeting Guard disabled");
+    } else {
+      console.log("[E2E] PASS 8/8: Disabled meeting guard never claims to suppress clicks");
+    }
 
     assert.equal(consoleErrors.length, 0, `Unexpected page errors: ${consoleErrors.join("; ")}`);
-    console.log("\n[E2E] ALL 5 LOCAL END-TO-END SUITES PASSED WITH ZERO ERRORS!");
+    assert.deepEqual(regressions, [], "Browser acceptance regressions");
+    console.log("\n[E2E] ALL 8 MOCKED BROWSER SCENARIOS PASSED");
   } finally {
     if (browser) await browser.close();
     vite.kill("SIGTERM");

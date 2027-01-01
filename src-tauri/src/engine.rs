@@ -79,6 +79,38 @@ pub fn resolve_effective_profile(
     best
 }
 
+/// Deterministic guard precedence decision table (QA-05):
+/// Manual Pause > Screen Locked > Low Battery > Presentation Timer > Schedule (Off Hours / Break) > Dormant > Session Cap > Armed.
+pub fn resolve_engine_phase(
+    manual_paused: bool,
+    locked: bool,
+    low_battery: bool,
+    presentation_remaining_secs: u64,
+    schedule_status: ScheduleStatus,
+    has_active_triggers: bool,
+    session_limit_hit: bool,
+) -> EnginePhase {
+    if manual_paused {
+        EnginePhase::Paused
+    } else if locked {
+        EnginePhase::Locked
+    } else if low_battery {
+        EnginePhase::LowBattery
+    } else if presentation_remaining_secs > 0 {
+        EnginePhase::PresentationOverride
+    } else if schedule_status == ScheduleStatus::OutsideWorkHours {
+        EnginePhase::OutsideWorkHours
+    } else if schedule_status == ScheduleStatus::InBreak {
+        EnginePhase::InBreak
+    } else if !has_active_triggers {
+        EnginePhase::Dormant
+    } else if session_limit_hit {
+        EnginePhase::SessionLimitReached
+    } else {
+        EnginePhase::Armed
+    }
+}
+
 pub fn spawn_engine_thread<F>(app_handle: AppHandle, state: AppState, on_phase_change: F)
 where
     F: Fn(&AppHandle, EnginePhase, bool) + Send + 'static,
@@ -87,7 +119,8 @@ where
         .name("cortado-engine".to_string())
         .spawn(move || {
             let adapter = create_platform_adapter();
-            let eco_qos_disabled = adapter.apply_process_anti_throttle();
+            let _ = adapter.apply_process_anti_throttle();
+            let mut eco_qos_disabled = adapter.is_process_anti_throttle_active();
 
             {
                 let mut guard = state.inner.lock().unwrap();
@@ -95,7 +128,7 @@ where
                 if eco_qos_disabled {
                     guard.push_log(
                         "info",
-                        "OS power throttling (EcoQoS) disabled for reliable background ticks.",
+                        "OS power throttling (EcoQoS) verified disabled via GetProcessInformation.",
                     );
                 }
             }
@@ -126,6 +159,7 @@ where
                 if last_env_scan.elapsed() >= Duration::from_secs(5) {
                     cached_power = adapter.get_power_status();
                     cached_meeting = adapter.is_meeting_media_active();
+                    eco_qos_disabled = adapter.is_process_anti_throttle_active();
                     last_env_scan = Instant::now();
                 }
 
@@ -184,7 +218,9 @@ where
                     now_local.minute() as u8,
                 );
 
-                let idle_secs = adapter.get_idle_duration_ms() / 1000;
+                // QA-07: If OS idle query fails, keep prev_idle_secs instead of falsely resetting to 0
+                let idle_sample = adapter.get_idle_duration_checked().map(|ms| ms / 1000);
+                let idle_secs = idle_sample.unwrap_or(prev_idle_secs);
                 let locked = config.pause_on_lock_screen && adapter.is_session_locked();
                 let low_battery = config.pause_on_low_battery
                     && cached_power.on_battery
@@ -194,12 +230,13 @@ where
                         .unwrap_or(false);
                 let manual_nudge_requested = state.take_manual_nudge();
 
-                // Detect real physical user activity
+                // Detect real physical user activity only when OS idle read succeeded
                 let within_synthetic_window = last_synthetic_action
                     .map(|t| t.elapsed() < Duration::from_secs(4))
                     .unwrap_or(false);
 
-                if idle_secs + 2 < prev_idle_secs && !within_synthetic_window {
+                if idle_sample.is_some() && idle_secs + 2 < prev_idle_secs && !within_synthetic_window
+                {
                     if auto_session_started_at.is_some() {
                         let mut guard = state.inner.lock().unwrap();
                         guard.push_log(
@@ -243,28 +280,21 @@ where
                     None
                 };
 
-                let new_phase = if presentation_rem > 0 {
-                    EnginePhase::PresentationOverride
-                } else if manual_paused {
-                    EnginePhase::Paused
-                } else if low_battery {
-                    EnginePhase::LowBattery
-                } else if schedule_status == ScheduleStatus::OutsideWorkHours {
+                let new_phase = resolve_engine_phase(
+                    manual_paused,
+                    locked,
+                    low_battery,
+                    presentation_rem,
+                    schedule_status,
+                    !active_trigger_names.is_empty(),
+                    session_limit_hit,
+                );
+                if matches!(
+                    new_phase,
+                    EnginePhase::Dormant | EnginePhase::OutsideWorkHours | EnginePhase::InBreak
+                ) {
                     auto_session_started_at = None;
-                    EnginePhase::OutsideWorkHours
-                } else if schedule_status == ScheduleStatus::InBreak {
-                    auto_session_started_at = None;
-                    EnginePhase::InBreak
-                } else if active_trigger_names.is_empty() {
-                    auto_session_started_at = None;
-                    EnginePhase::Dormant
-                } else if locked {
-                    EnginePhase::Locked
-                } else if session_limit_hit {
-                    EnginePhase::SessionLimitReached
-                } else {
-                    EnginePhase::Armed
-                };
+                }
 
                 if new_phase == EnginePhase::Armed || new_phase == EnginePhase::PresentationOverride
                 {
@@ -348,7 +378,9 @@ where
                 };
 
                 let should_act = manual_nudge_requested
-                    || (new_phase == EnginePhase::Armed && idle_secs >= effective_target);
+                    || (new_phase == EnginePhase::Armed
+                        && effective.action_mode != ActionMode::PowerOnly
+                        && idle_secs >= effective_target);
 
                 if should_act && !locked {
                     {
@@ -357,13 +389,20 @@ where
                     }
                     let _ = app_handle.emit("engine-state", state.inner.lock().unwrap().snapshot());
 
-                    // Tier 2 #18: If webcam/mic meeting is active, downgrade clicks to gentle MoveOnly
-                    let action_mode_to_run =
-                        if config.meeting_mode_guard && cached_meeting && !manual_nudge_requested {
-                            ActionMode::MoveOnly
-                        } else {
-                            effective.action_mode.clone()
-                        };
+                    // QA-06 & QA-05: Freshly re-check webcam/mic right at dispatch (applies to both auto and manual nudges!)
+                    let live_meeting = adapter.is_meeting_media_active();
+                    cached_meeting = live_meeting;
+
+                    let action_mode_to_run = if config.meeting_mode_guard
+                        && live_meeting
+                        && matches!(
+                            effective.action_mode,
+                            ActionMode::AutoEmptySpace | ActionMode::PinnedSafeSpot
+                        ) {
+                        ActionMode::MoveOnly
+                    } else {
+                        effective.action_mode.clone()
+                    };
 
                     let mut outcome = adapter.perform_safe_action(
                         &action_mode_to_run,
@@ -374,9 +413,8 @@ where
                     );
 
                     if config.meeting_mode_guard
-                        && cached_meeting
-                        && !manual_nudge_requested
-                        && effective.action_mode != ActionMode::MoveOnly
+                        && live_meeting
+                        && action_mode_to_run != effective.action_mode
                     {
                         outcome.summary = format!("Meeting Guard (no clicks): {}", outcome.summary);
                     }
@@ -424,6 +462,7 @@ where
                     guard.active_threshold_secs = effective.idle_threshold_secs;
                     guard.idle_secs = idle_secs;
                     guard.os_keep_awake_active = keep_awake_applied;
+                    guard.os_eco_qos_disabled = eco_qos_disabled;
                     guard.auto_session_elapsed_mins = auto_session_elapsed_mins;
                     guard.pre_cap_warning_mins = pre_cap_warning_mins;
                     guard.meeting_detected = cached_meeting;
@@ -518,5 +557,42 @@ mod tests {
         assert_eq!(eff.profile_label, "Hubstaff");
         assert_eq!(eff.idle_threshold_secs, 300);
         assert_eq!(eff.action_mode, ActionMode::MicroScroll);
+    }
+
+    #[test]
+    fn guard_precedence_respects_pause_lock_and_low_battery_over_presentation() {
+        // Manual pause always beats Presentation and Armed
+        assert_eq!(
+            resolve_engine_phase(true, false, false, 1800, ScheduleStatus::Active, true, false),
+            EnginePhase::Paused
+        );
+        // Lock screen beats Presentation and LowBattery
+        assert_eq!(
+            resolve_engine_phase(false, true, true, 1800, ScheduleStatus::Active, true, false),
+            EnginePhase::Locked
+        );
+        // Low battery beats Presentation so laptop isn't drained
+        assert_eq!(
+            resolve_engine_phase(false, false, true, 1800, ScheduleStatus::Active, true, false),
+            EnginePhase::LowBattery
+        );
+        // Presentation overrides Off-Hours / Dormant when unlocked & battery OK
+        assert_eq!(
+            resolve_engine_phase(
+                false,
+                false,
+                false,
+                900,
+                ScheduleStatus::OutsideWorkHours,
+                false,
+                false
+            ),
+            EnginePhase::PresentationOverride
+        );
+        // InBreak wins over Armed triggers when no presentation override
+        assert_eq!(
+            resolve_engine_phase(false, false, false, 0, ScheduleStatus::InBreak, true, false),
+            EnginePhase::InBreak
+        );
     }
 }

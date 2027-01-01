@@ -15,6 +15,8 @@ pub enum ActionMode {
     MicroScroll,
     /// Smooth natural mouse movement only — zero click risk.
     MoveOnly,
+    /// Pure OS keep-awake (SetThreadExecutionState) — zero mouse or keyboard input.
+    PowerOnly,
 }
 
 impl Default for ActionMode {
@@ -239,9 +241,11 @@ pub struct AppConfig {
     /// Tier 2 #18: When webcam or microphone is active (call/meeting), avoid clicking and use subtle move-only.
     #[serde(default = "default_true")]
     pub meeting_mode_guard: bool,
-    /// Tier 2 #22: Optional preferred monitor index for auto empty-space clicking.
+    /// Tier 2 #22: Optional preferred monitor index & stable OS device ID for auto empty-space clicking.
     #[serde(default)]
     pub preferred_monitor_index: Option<usize>,
+    #[serde(default)]
+    pub preferred_monitor_id: Option<String>,
     /// Tier 2 #26: Minimal monochrome tray icon toggle.
     #[serde(default)]
     pub monochrome_tray_icon: bool,
@@ -271,6 +275,7 @@ impl Default for AppConfig {
             low_battery_threshold_pct: 20,
             meeting_mode_guard: true,
             preferred_monitor_index: None,
+            preferred_monitor_id: None,
             monochrome_tray_icon: false,
         }
     }

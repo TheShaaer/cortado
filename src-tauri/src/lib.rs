@@ -255,6 +255,15 @@ fn save_safe_spot(
     state: State<'_, AppState>,
     spot: SafePoint,
 ) -> Result<AppConfig, String> {
+    // QA-03: Never persist an interactive or unverified control as a pinned safe click spot
+    let check = create_platform_adapter().inspect_point_safety(spot.x, spot.y);
+    if !check.is_safe {
+        return Err(format!(
+            "Unsafe target at ({}, {}) — {} ({})",
+            spot.x, spot.y, check.reason, check.control_type
+        ));
+    }
+
     let (clean, snapshot) = {
         let mut guard = state.inner.lock().unwrap();
         guard.config.safe_point = Some(spot.clone());
@@ -263,7 +272,7 @@ fn save_safe_spot(
         guard.config = clean.clone();
         guard.push_log(
             "info",
-            format!("Pinned safe spot saved at ({}, {}).", spot.x, spot.y),
+            format!("Verified & pinned safe spot at ({}, {}).", spot.x, spot.y),
         );
         (clean, guard.snapshot())
     };
