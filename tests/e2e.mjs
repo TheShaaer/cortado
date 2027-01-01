@@ -355,7 +355,7 @@ async function run() {
 
     console.log("[E2E] PASS 3/8: Work Hours Presets & Blackout Breaks");
 
-    // 4. Preferences, Multi-Monitor, Guards, JSON Export/Import & Theme/Language Toggle
+    // 4. Preferences (3 Zero-Scroll Sub-Tabs), Multi-Monitor, Guards, JSON Export/Import & Theme/Language Toggle
     await page.locator(".sidebar").getByRole("button", { name: /الإعدادات والأمان/ }).click();
     await page.getByText("تمرير خفيف ±1").click();
     await page.getByText("مكان فاضي تلقائي").click();
@@ -364,34 +364,53 @@ async function run() {
     await page.locator("select").first().selectOption("1");
     assert.equal(await page.evaluate(() => window.testBackend.state.config.preferred_monitor_index), 1);
 
-    // Test JSON Import roundtrip (Tier 2 #24)
+    if (SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, "05a_prefs_action_ar_dark.png") });
+    }
+
+    // Switch to System & Backup sub-tab for JSON Import roundtrip
+    await page.getByRole("tab", { name: "النظام والنسخ" }).click();
     await page.getByRole("button", { name: "استيراد JSON" }).click();
     await page.locator("textarea").fill(JSON.stringify({ monochrome_tray_icon: true, idle_threshold_secs: 900 }));
     await page.getByRole("button", { name: "تطبيق الإعدادات" }).click();
+
+    // Verify Reports in Arabic Dark mode before toggling EN Light
+    await page.locator(".sidebar").getByRole("button", { name: /التقارير/ }).click();
+    await page.locator(".kpi-cell").first().waitFor();
+    if (SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, "07a_reports_summary_ar_dark.png") });
+    }
+    await page.getByRole("tab", { name: "التفاصيل والساعات" }).click();
+    assert.equal(await page.locator(".hourly-col").count(), 24, "Expected 24 hourly bars");
+    if (SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, "07b_reports_breakdown_ar_dark.png") });
+    }
 
     // Switch to English + Light mode and verify LTR + Light theme
     await page.locator(".footer-tools").getByRole("button", { name: "EN" }).click();
     await page.locator(".footer-tools").getByRole("button", { name: "Light" }).click();
     assert.equal(await page.evaluate(() => document.documentElement.dir), "ltr");
     assert.equal(await page.evaluate(() => document.documentElement.getAttribute("data-theme")), "light");
+    await page.waitForTimeout(180);
 
-    if (SCREENSHOT_DIR) {
-      await page.screenshot({ path: path.join(SCREENSHOT_DIR, "05_prefs_en_light.png") });
-    }
-
-    console.log("[E2E] PASS 4/8: Safe Modes, Multi-Monitor, JSON Import, EN LTR & Light Theme");
-
-    // 5. Reports & Analytics Charts
-    await page.locator(".sidebar").getByRole("button", { name: /Reports/ }).click();
-    await page.locator(".kpi-card").first().waitFor();
-    assert.equal(await page.locator(".kpi-card").count(), 4, "Expected 4 KPI cards");
-    assert.equal(await page.locator(".hourly-col").count(), 24, "Expected 24 hourly bars");
+    // 5. Reports & Analytics Charts (EN Light)
+    await page.getByRole("tab", { name: "Summary" }).click();
+    assert.equal(await page.locator(".kpi-cell").count(), 4, "Expected 4 KPI cells");
     await page.getByRole("button", { name: "30d" }).click();
-    await page.getByRole("button", { name: "Copy CSV" }).click();
+    await page.getByRole("button", { name: "CSV" }).click();
     if (SCREENSHOT_DIR) {
       await page.screenshot({ path: path.join(SCREENSHOT_DIR, "07_reports_analytics.png") });
     }
-    console.log("[E2E] PASS 5/9: Reports, KPIs, SVG Area Chart, 24h Distribution & CSV Export");
+
+    // Capture Preferences (Smart Guards) in EN Light
+    await page.locator(".sidebar").getByRole("button", { name: /Preferences/ }).click();
+    await page.getByRole("tab", { name: "Smart Guards" }).click();
+    await page.waitForTimeout(120);
+    if (SCREENSHOT_DIR) {
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, "05_prefs_en_light.png") });
+    }
+    console.log("[E2E] PASS 4/8: Safe Modes, Multi-Monitor, JSON Import, EN LTR & Light Theme");
+    console.log("[E2E] PASS 5/9: Reports, Unified KPI Strip, Bar+Donut Bento, 24h Distribution & CSV Export");
 
     // 6. Local Activity Log
     await page.locator(".sidebar").getByRole("button", { name: /Log/ }).click();
@@ -463,7 +482,8 @@ async function run() {
 
     // Visible activity alone cannot justify a claim that an opted-out guard is suppressing clicks.
     await page.locator(".sidebar").getByRole("button", { name: /Preferences/ }).click();
-    const guardRow = page.locator(".row-item", { hasText: "Meeting Guard (Camera / Mic)" });
+    await page.getByRole("tab", { name: "Smart Guards" }).click();
+    const guardRow = page.locator(".flat-row", { hasText: "Meeting Guard (Camera / Mic)" });
     await guardRow.getByRole("checkbox").uncheck();
     assert.equal(await page.evaluate(() => window.testBackend.state.config.meeting_mode_guard), false);
     await page.locator(".sidebar").getByRole("button", { name: /Status/ }).click();

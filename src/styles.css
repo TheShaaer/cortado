@@ -61,6 +61,14 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 body {
@@ -255,15 +263,20 @@ textarea {
 .content {
   flex: 1;
   overflow-y: auto;
-  padding: 22px 26px 32px;
+  overflow-x: hidden;
+  padding: 18px 24px 20px;
 }
 
 .view {
-  max-width: 680px;
+  max-width: 710px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
+}
+
+.view-compact {
+  gap: 12px;
 }
 
 .view-head {
@@ -1014,66 +1027,496 @@ textarea {
   z-index: 60;
 }
 
-/* Insights & Reports Charts */
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+/* Underline Sub-Tabs (Dropbox Dash & Toggl Track desktop pattern) */
+.underline-tabs {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  border-bottom: 1px solid var(--border);
+  margin-top: -2px;
 }
 
-@media (max-width: 720px) {
-  .kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.underline-tabs-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+  margin-top: -2px;
 }
 
-.kpi-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  padding: 11px 12px;
+.underline-tabs-group {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.underline-tab {
+  position: relative;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 6px 2px 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.12s;
+}
+
+.underline-tab:hover {
+  color: var(--text);
+}
+
+.underline-tab.active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.underline-tab.active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--text);
+  border-radius: 2px 2px 0 0;
+}
+
+/* Open Borderless Settings (Notion / ChatGPT / Dropbox Dash style) */
+.settings-stack {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 0;
+  gap: 16px;
 }
 
-.kpi-head {
+.settings-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-group-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border);
+}
+
+.flat-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.flat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--border);
+  min-height: 44px;
+}
+
+.flat-row:last-child {
+  border-bottom: none;
+}
+
+.select-ghost {
+  background-color: transparent;
+  border-color: var(--border);
+  height: 28px;
+  font-size: 12px;
+}
+
+.select-ghost:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+/* Compact Mode Radio Pills */
+.mode-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.mode-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 11px;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, color 0.12s;
+}
+
+.mode-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.mode-pill.selected {
+  border-color: var(--text);
+  background: var(--bg-hover);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.radio-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  display: inline-block;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.radio-dot.on {
+  border-color: var(--green);
+  background: var(--green);
+  box-shadow: inset 0 0 0 2px var(--bg-hover);
+}
+
+.mode-hint-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
   color: var(--text-muted);
 }
 
-.kpi-num {
+.import-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+}
+
+/* Toggl Track & Basedash Inspired Reports Dashboard */
+.reports-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.kpi-cell {
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  border-inline-end: 1px solid var(--border);
+}
+
+.kpi-cell:last-child {
+  border-inline-end: none;
+}
+
+.kpi-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kpi-value {
   font-size: 18px;
   font-weight: 700;
   letter-spacing: -0.02em;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
-.kpi-sub {
+.kpi-meta {
   font-size: 11px;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.svg-chart-wrap {
-  width: 100%;
+.kpi-meta-clip {
+  display: block;
+  max-width: 100%;
 }
 
-.trend-svg {
+.reports-bento {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr);
+  gap: 11px;
+}
+
+@media (max-width: 680px) {
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .reports-bento {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.reports-chart-card,
+.reports-donut-card {
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+}
+
+.card-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.card-hover-readout {
+  display: block;
+  font-size: 11px;
+  color: var(--green-text);
+  min-height: 15px;
+  margin-top: 1px;
+}
+
+/* Crisp Rounded Vertical Bar Chart (Toggl Track pattern) */
+.bar-chart-shell {
+  display: flex;
+  gap: 8px;
+  height: 164px;
+  align-items: stretch;
+}
+
+.bar-y-axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--text-muted);
+  padding-bottom: 20px;
+  text-align: right;
+  min-width: 34px;
+  flex-shrink: 0;
+}
+
+.bar-plot-area {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.bar-gridlines {
+  position: absolute;
+  inset: 0 0 20px 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.bar-gridlines span {
+  display: block;
   width: 100%;
-  height: 132px;
+  border-top: 1px dashed var(--border);
+}
+
+.bar-columns {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  display: grid;
+  gap: 6px;
+  align-items: end;
+}
+
+.bar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.bar-track {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.bar-pill {
+  width: 100%;
+  max-width: 24px;
+  min-height: 4px;
+  border-radius: 5px 5px 2px 2px;
+  background: var(--green);
+  opacity: 0.88;
+  transition: height 0.25s ease, opacity 0.12s;
+}
+
+.bar-col.hovered .bar-pill {
+  opacity: 1;
+}
+
+.bar-pill.zero {
+  background: var(--border-strong);
+  opacity: 0.35;
+}
+
+.bar-x-lbl {
+  font-size: 10px;
+  color: var(--text-muted);
+  height: 14px;
+  line-height: 14px;
+  white-space: nowrap;
+}
+
+/* Donut Ring Chart (Toggl Track / Basedash pattern) */
+.donut-wrap {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  margin: 2px auto 10px;
+}
+
+.donut-svg {
+  width: 100%;
+  height: 100%;
   display: block;
 }
 
-.trend-axis {
+.donut-center {
+  position: absolute;
+  inset: 0;
   display: flex;
-  justify-content: space-between;
-  font-size: 10.5px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  pointer-events: none;
+}
+
+.donut-center strong {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.donut-center span {
+  font-size: 10px;
   color: var(--text-muted);
-  margin-top: 4px;
-  padding: 0 6px;
+  margin-top: 1px;
+}
+
+.donut-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: auto;
+}
+
+.donut-legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.donut-legend-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.link-btn:hover {
+  color: var(--text);
+}
+
+.compact-app-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.compact-app-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.compact-app-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: 150px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  min-width: 0;
+}
+
+.compact-app-val {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  min-width: 84px;
+  text-align: end;
+  flex-shrink: 0;
 }
 
 .insights-split {
@@ -1115,8 +1558,8 @@ textarea {
 .hourly-bars {
   display: grid;
   grid-template-columns: repeat(24, minmax(0, 1fr));
-  gap: 3px;
-  height: 62px;
+  gap: 4px;
+  height: 108px;
   align-items: end;
   margin-top: 8px;
 }
@@ -1126,7 +1569,7 @@ textarea {
   flex-direction: column;
   align-items: center;
   height: 100%;
-  gap: 3px;
+  gap: 4px;
 }
 
 .hourly-bar-wrap {
@@ -1139,21 +1582,26 @@ textarea {
 
 .hourly-bar {
   width: 100%;
-  max-width: 12px;
-  min-height: 2px;
-  border-radius: 3px 3px 1px 1px;
+  max-width: 14px;
+  min-height: 3px;
+  border-radius: 4px 4px 1px 1px;
   background: var(--green);
-  opacity: 0.85;
+  opacity: 0.72;
+}
+
+.hourly-bar.peak {
+  opacity: 1;
+  background: #c96428;
 }
 
 .hourly-bar.zero {
   background: var(--border-strong);
-  opacity: 0.4;
+  opacity: 0.35;
 }
 
 .hourly-lbl {
-  font-size: 9.5px;
+  font-size: 10px;
   color: var(--text-muted);
-  height: 12px;
+  height: 13px;
 }
 
