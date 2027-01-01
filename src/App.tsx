@@ -4,7 +4,6 @@ import {
   Activity,
   AppWindow,
   CalendarClock,
-  Coffee,
   Globe,
   Moon,
   ScrollText,
@@ -13,6 +12,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ActivityLogCard } from "./components/ActivityLogCard";
+import { CortadoLogo } from "./components/CortadoLogo";
 import { SafeActionCard } from "./components/SafeActionCard";
 import { StatusHero } from "./components/StatusHero";
 import { TriggerAppsCard } from "./components/TriggerAppsCard";
@@ -393,9 +393,14 @@ export default function App() {
         <div>
           <div className="brand-row">
             <div className="brand-left">
-              <span className="brand-dot-logo">
-                <Coffee size={13} strokeWidth={2.4} />
-              </span>
+              <CortadoLogo
+                size={26}
+                active={
+                  snapshot.phase === "armed" ||
+                  snapshot.phase === "acting" ||
+                  snapshot.phase === "presentation_override"
+                }
+              />
               <span className="brand-title">Cortado</span>
             </div>
             <span style={{ fontSize: 11, color: "var(--text-muted)" }}>v0.2.1</span>
