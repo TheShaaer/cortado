@@ -1,6 +1,6 @@
 [package]
 name = "cortado"
-version = "0.3.0"
+version = "0.3.1"
 description = "Lightweight, app-triggered anti-idle and safe mouse utility (Windows first, cross-platform ready)"
 authors = ["Cortado Contributors"]
 license = "MIT"

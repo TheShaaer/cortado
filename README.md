@@ -3,7 +3,7 @@
 > Lightweight, app-triggered anti-idle & safe mouse utility built with **Tauri v2 (Rust + React)**.
 > Designed **Windows-first**, with a cross-platform `PlatformAdapter` trait ready for **macOS**.
 
-## Features (v0.3.0)
+## Features (v0.3.1)
 
 ### Core & Trigger Intelligence
 - **Visual App Picker with Native Windows Icons:** Extracts real 32×32 `.exe` icons from running Windows apps via `SHGetFileInfoW`, plus 1-click **Tracker Presets** (Hubstaff, Time Doctor, Upwork, Microsoft Teams, Slack, Toggl Track, Clockify, Zoom).
@@ -29,7 +29,7 @@
 - **Low-Battery Guard, Lock-Screen Guard & Anti-Forget Cap:** Auto-pauses on low battery, desktop lock/UAC, or extended unattended sessions (with a 5-minute pre-cap warning).
 - **Quick Presentation Keep-Awake Timer:** 30m / 60m / 120m quick override from Status or System Tray.
 - **Windows Background Reliability:** Dedicated native Rust OS thread (immune to WebView2 throttling), verified Windows 11 EcoQoS opt-out (`SetProcessInformation` + `GetProcessInformation` readback), dynamic `SetThreadExecutionState`, Single-Instance guard, Close-to-Tray, optional Monochrome Tray Icon, and Global Hotkey (`Ctrl+Alt+P`).
-- **100% Local & Private:** Arabic (RTL) + English (LTR), Dark & Light themes, and JSON config export/import.
+- **Zero-Scroll Native Desktop UI:** Borderless underline-tabbed Preferences (`Action & Timing`, `Smart Guards`, `System & Backup`), unified KPI strip + rounded daily bar chart + Donut ring chart in Reports, hidden native scrollbar chrome, Arabic (RTL) + English (LTR), Dark & Light themes, and JSON config export/import.
 
 ## Local Development & Verification
 

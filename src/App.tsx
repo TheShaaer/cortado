@@ -476,7 +476,7 @@ export default function App() {
               />
               <span className="brand-title">Cortado</span>
             </div>
-            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>v0.3.0</span>
+            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>v0.3.1</span>
           </div>
 
           <nav className="nav-stack">
