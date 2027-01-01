@@ -1,13 +1,33 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Activity } from "lucide-react";
+import {
+  Activity,
+  AppWindow,
+  CalendarClock,
+  Coffee,
+  Globe,
+  Moon,
+  ScrollText,
+  Sliders,
+  Sun,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { ActivityLogCard } from "./components/ActivityLogCard";
-import { IdleSafetyCard } from "./components/IdleSafetyCard";
 import { SafeActionCard } from "./components/SafeActionCard";
 import { StatusHero } from "./components/StatusHero";
 import { TriggerAppsCard } from "./components/TriggerAppsCard";
-import type { AppConfig, EngineSnapshot, RunningProcess, SafeSpotInspection } from "./types";
+import { WorkScheduleView } from "./components/WorkScheduleView";
+import { getCopy } from "./i18n";
+import type {
+  AppConfig,
+  AppProfile,
+  EngineSnapshot,
+  RunningProcess,
+  SafeSpotInspection,
+  WorkSchedule,
+} from "./types";
+
+type NavTab = "overview" | "triggers" | "schedule" | "safety" | "logs";
 
 const DEFAULT_CONFIG: AppConfig = {
   trigger_apps: [],
@@ -24,11 +44,23 @@ const DEFAULT_CONFIG: AppConfig = {
   max_auto_session_mins: 120,
   start_with_windows: false,
   start_minimized_to_tray: false,
+  work_schedule: {
+    enabled: false,
+    days: [true, true, true, true, false, false, true],
+    start_hour: 9,
+    start_minute: 0,
+    end_hour: 17,
+    end_minute: 0,
+  },
+  language: "ar",
+  theme: "dark",
 };
 
 const DEFAULT_SNAPSHOT: EngineSnapshot = {
   phase: "dormant",
   active_triggers: [],
+  active_profile_label: "Global",
+  active_threshold_secs: 600,
   idle_secs: 0,
   next_action_at_secs: 555,
   remaining_secs: 555,
@@ -42,10 +74,20 @@ const DEFAULT_SNAPSHOT: EngineSnapshot = {
 };
 
 export default function App() {
+  const [tab, setTab] = useState<NavTab>("overview");
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
   const [snapshot, setSnapshot] = useState<EngineSnapshot>(DEFAULT_SNAPSHOT);
   const [runningProcesses, setRunningProcesses] = useState<RunningProcess[]>([]);
   const [toast, setToast] = useState<string | null>(null);
+
+  const lang = config.language ?? "ar";
+  const t = getCopy(lang);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+    document.documentElement.setAttribute("data-theme", config.theme || "dark");
+  }, [lang, config.theme]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -92,8 +134,7 @@ export default function App() {
   );
 
   const handlePatchConfig = (patch: Partial<AppConfig>) => {
-    const next = { ...config, ...patch };
-    void persistConfig(next);
+    void persistConfig({ ...config, ...patch });
   };
 
   const handleRefreshProcesses = async () => {
@@ -108,7 +149,7 @@ export default function App() {
   const handleAddTrigger = (name: string, processName: string) => {
     const norm = processName.toLowerCase().replace(/\.exe$/, "");
     const duplicate = config.trigger_apps.some(
-      (t) => t.process_name.toLowerCase().replace(/\.exe$/, "") === norm,
+      (item) => item.process_name.toLowerCase().replace(/\.exe$/, "") === norm,
     );
     if (duplicate) return;
 
@@ -121,17 +162,18 @@ export default function App() {
           name,
           process_name: processName,
           enabled: true,
+          profile: null,
         },
       ],
     };
-    void persistConfig(next, `Added trigger: ${name}`);
+    void persistConfig(next, `${t.toasts.addedTrigger}: ${name}`);
   };
 
   const handleToggleTrigger = (id: string) => {
     const next: AppConfig = {
       ...config,
-      trigger_apps: config.trigger_apps.map((t) =>
-        t.id === id ? { ...t, enabled: !t.enabled } : t,
+      trigger_apps: config.trigger_apps.map((item) =>
+        item.id === id ? { ...item, enabled: !item.enabled } : item,
       ),
     };
     void persistConfig(next);
@@ -140,9 +182,23 @@ export default function App() {
   const handleRemoveTrigger = (id: string) => {
     const next: AppConfig = {
       ...config,
-      trigger_apps: config.trigger_apps.filter((t) => t.id !== id),
+      trigger_apps: config.trigger_apps.filter((item) => item.id !== id),
     };
-    void persistConfig(next, "Removed trigger app");
+    void persistConfig(next, t.toasts.removedTrigger);
+  };
+
+  const handleUpdateProfile = (id: string, profile: AppProfile) => {
+    const next: AppConfig = {
+      ...config,
+      trigger_apps: config.trigger_apps.map((item) =>
+        item.id === id ? { ...item, profile } : item,
+      ),
+    };
+    void persistConfig(next);
+  };
+
+  const handleUpdateSchedule = (work_schedule: WorkSchedule) => {
+    void persistConfig({ ...config, work_schedule });
   };
 
   const handleTogglePause = async () => {
@@ -152,7 +208,7 @@ export default function App() {
 
   const handleTestNudge = async () => {
     await invoke("trigger_test_nudge");
-    showToast("Running safe test nudge...");
+    showToast(t.toasts.testing);
   };
 
   const handleClearLog = async () => {
@@ -175,8 +231,8 @@ export default function App() {
       setConfig(updated);
       showToast(
         inspected.is_safe
-          ? `Safe spot verified & pinned (${inspected.x}, ${inspected.y})`
-          : `Pinned (${inspected.x}, ${inspected.y}) — warning: ${inspected.control_type}`,
+          ? `${t.toasts.spotSafe} (${inspected.x}, ${inspected.y})`
+          : `${t.toasts.spotWarn} (${inspected.x}, ${inspected.y})`,
       );
       return inspected;
     } catch (err) {
@@ -185,53 +241,166 @@ export default function App() {
     }
   };
 
+  const phaseDotColor =
+    snapshot.phase === "armed"
+      ? "var(--emerald)"
+      : snapshot.phase === "acting"
+        ? "var(--sky)"
+        : snapshot.phase === "dormant"
+          ? "var(--text-muted)"
+          : "var(--amber)";
+
   return (
-    <main className="app-shell">
-      <header className="top-bar">
-        <div className="brand">
-          <div className="brand-mark">
-            <Activity size={20} color="#ecfdf5" strokeWidth={2.5} />
+    <div className="workspace">
+      <aside className="sidebar">
+        <div>
+          <div className="brand-block">
+            <div className="brand-icon">
+              <Coffee size={20} strokeWidth={2.3} />
+            </div>
+            <div>
+              <div className="brand-name">Cortado</div>
+              <div className="brand-sub">{t.brandTagline}</div>
+            </div>
           </div>
-          <div>
-            <h1>Cortado</h1>
-            <p>App-triggered, safe anti-idle utility • Windows v0.1 (macOS-ready architecture)</p>
+
+          <div className="sidebar-status-chip">
+            <span
+              className={`dot ${snapshot.phase === "armed" || snapshot.phase === "acting" ? "pulse" : ""}`}
+              style={{ color: phaseDotColor }}
+            />
+            <span>{t.phases[snapshot.phase].label}</span>
+          </div>
+
+          <nav className="nav-list">
+            <button
+              className={`nav-btn ${tab === "overview" ? "active" : ""}`}
+              onClick={() => setTab("overview")}
+            >
+              <span className="nav-btn-left">
+                <Activity size={16} />
+                {t.nav.overview}
+              </span>
+            </button>
+
+            <button
+              className={`nav-btn ${tab === "triggers" ? "active" : ""}`}
+              onClick={() => setTab("triggers")}
+            >
+              <span className="nav-btn-left">
+                <AppWindow size={16} />
+                {t.nav.triggers}
+              </span>
+              <span className="nav-badge tabular">{config.trigger_apps.length}</span>
+            </button>
+
+            <button
+              className={`nav-btn ${tab === "schedule" ? "active" : ""}`}
+              onClick={() => setTab("schedule")}
+            >
+              <span className="nav-btn-left">
+                <CalendarClock size={16} />
+                {t.nav.schedule}
+              </span>
+              {config.work_schedule.enabled && <span className="nav-badge">ON</span>}
+            </button>
+
+            <button
+              className={`nav-btn ${tab === "safety" ? "active" : ""}`}
+              onClick={() => setTab("safety")}
+            >
+              <span className="nav-btn-left">
+                <Sliders size={16} />
+                {t.nav.safety}
+              </span>
+            </button>
+
+            <button
+              className={`nav-btn ${tab === "logs" ? "active" : ""}`}
+              onClick={() => setTab("logs")}
+            >
+              <span className="nav-btn-left">
+                <ScrollText size={16} />
+                {t.nav.logs}
+              </span>
+              <span className="nav-badge tabular">{snapshot.activity_log.length}</span>
+            </button>
+          </nav>
+        </div>
+
+        <div className="sidebar-footer">
+          <div className="pref-row">
+            <button
+              className="seg-btn"
+              onClick={() => handlePatchConfig({ language: lang === "ar" ? "en" : "ar" })}
+            >
+              <Globe size={13} />
+              {lang === "ar" ? "EN" : "عربي"}
+            </button>
+            <button
+              className="seg-btn"
+              onClick={() =>
+                handlePatchConfig({ theme: config.theme === "dark" ? "light" : "dark" })
+              }
+            >
+              {config.theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
+              {config.theme === "dark" ? t.actions.lightTheme : t.actions.darkTheme}
+            </button>
           </div>
         </div>
-        <div className="top-actions">
-          <span className="pill">Open-Source Ready (MIT)</span>
-        </div>
-      </header>
+      </aside>
 
-      <StatusHero
-        snapshot={snapshot}
-        config={config}
-        onTogglePause={handleTogglePause}
-        onTestNudge={handleTestNudge}
-      />
+      <main className="main-pane">
+        {tab === "overview" && (
+          <StatusHero
+            snapshot={snapshot}
+            language={lang}
+            onTogglePause={handleTogglePause}
+            onTestNudge={handleTestNudge}
+          />
+        )}
 
-      <div className="grid-2">
-        <TriggerAppsCard
-          triggers={config.trigger_apps}
-          activeTriggers={snapshot.active_triggers}
-          runningProcesses={runningProcesses}
-          onRefreshProcesses={handleRefreshProcesses}
-          onAddTrigger={handleAddTrigger}
-          onToggleTrigger={handleToggleTrigger}
-          onRemoveTrigger={handleRemoveTrigger}
-        />
+        {tab === "triggers" && (
+          <TriggerAppsCard
+            config={config}
+            language={lang}
+            activeTriggers={snapshot.active_triggers}
+            runningProcesses={runningProcesses}
+            onRefreshProcesses={handleRefreshProcesses}
+            onAddTrigger={handleAddTrigger}
+            onToggleTrigger={handleToggleTrigger}
+            onRemoveTrigger={handleRemoveTrigger}
+            onUpdateProfile={handleUpdateProfile}
+          />
+        )}
 
-        <IdleSafetyCard config={config} onChange={handlePatchConfig} />
-      </div>
+        {tab === "schedule" && (
+          <WorkScheduleView
+            schedule={config.work_schedule}
+            language={lang}
+            onChange={handleUpdateSchedule}
+          />
+        )}
 
-      <SafeActionCard
-        config={config}
-        onChange={handlePatchConfig}
-        onCaptureSafeSpot={handleCaptureSafeSpot}
-      />
+        {tab === "safety" && (
+          <SafeActionCard
+            config={config}
+            language={lang}
+            onChange={handlePatchConfig}
+            onCaptureSafeSpot={handleCaptureSafeSpot}
+          />
+        )}
 
-      <ActivityLogCard entries={snapshot.activity_log} onClear={handleClearLog} />
+        {tab === "logs" && (
+          <ActivityLogCard
+            entries={snapshot.activity_log}
+            language={lang}
+            onClear={handleClearLog}
+          />
+        )}
+      </main>
 
       {toast && <div className="save-toast">{toast}</div>}
-    </main>
+    </div>
   );
 }

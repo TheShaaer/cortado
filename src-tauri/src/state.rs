@@ -20,6 +20,8 @@ pub enum EnginePhase {
     Acting,
     /// Manually paused by the user (or global shortcut).
     Paused,
+    /// Outside configured weekly work hours.
+    OutsideWorkHours,
     /// Desktop is locked or on a secure UAC screen.
     Locked,
     /// Safety cap reached (no real human input for `max_auto_session_mins`).
@@ -37,6 +39,8 @@ pub struct ActivityEntry {
 pub struct EngineSnapshot {
     pub phase: EnginePhase,
     pub active_triggers: Vec<String>,
+    pub active_profile_label: String,
+    pub active_threshold_secs: u64,
     pub idle_secs: u64,
     pub next_action_at_secs: u64,
     pub remaining_secs: u64,
@@ -53,6 +57,8 @@ pub struct InnerState {
     pub config: AppConfig,
     pub phase: EnginePhase,
     pub active_triggers: Vec<String>,
+    pub active_profile_label: String,
+    pub active_threshold_secs: u64,
     pub idle_secs: u64,
     pub next_action_at_secs: u64,
     pub manual_paused: bool,
@@ -67,6 +73,7 @@ pub struct InnerState {
 impl InnerState {
     pub fn new(config: AppConfig) -> Self {
         let next_action = config.compute_next_trigger_secs(0);
+        let threshold = config.idle_threshold_secs;
         let mut log = VecDeque::with_capacity(MAX_ACTIVITY_ENTRIES);
         log.push_front(ActivityEntry {
             timestamp: Local::now().format("%H:%M:%S").to_string(),
@@ -78,6 +85,8 @@ impl InnerState {
             config,
             phase: EnginePhase::Dormant,
             active_triggers: Vec::new(),
+            active_profile_label: "Global".to_string(),
+            active_threshold_secs: threshold,
             idle_secs: 0,
             next_action_at_secs: next_action,
             manual_paused: false,
@@ -106,6 +115,8 @@ impl InnerState {
         EngineSnapshot {
             phase: self.phase,
             active_triggers: self.active_triggers.clone(),
+            active_profile_label: self.active_profile_label.clone(),
+            active_threshold_secs: self.active_threshold_secs,
             idle_secs: self.idle_secs,
             next_action_at_secs: self.next_action_at_secs,
             remaining_secs,

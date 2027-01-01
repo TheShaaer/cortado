@@ -1,40 +1,49 @@
 import { ScrollText, Trash2 } from "lucide-react";
-import type { ActivityEntry } from "../types";
+import { getCopy } from "../i18n";
+import type { ActivityEntry, Language } from "../types";
 
 interface Props {
   entries: ActivityEntry[];
+  language: Language;
   onClear: () => void;
 }
 
-export function ActivityLogCard({ entries, onClear }: Props) {
+export function ActivityLogCard({ entries, language, onClear }: Props) {
+  const t = getCopy(language);
   return (
-    <section className="card">
-      <div className="card-header">
+    <div className="page-wrap">
+      <div className="page-header">
         <div>
-          <div className="card-title">
-            <ScrollText size={16} color="#94a3b8" />
-            Local Activity Log
-          </div>
-          <p className="card-sub">100% local & private — zero network telemetry.</p>
+          <h1>{t.logs.title}</h1>
+          <p>{t.logs.subtitle}</p>
         </div>
-        <button className="btn btn-ghost btn-sm" onClick={onClear}>
+        <button className="btn btn-sm" onClick={onClear}>
           <Trash2 size={13} />
-          Clear
+          {t.actions.clear}
         </button>
       </div>
 
-      <div className="log-list">
-        {entries.length === 0 ? (
-          <div className="empty-state">No events recorded yet.</div>
-        ) : (
-          entries.map((entry, idx) => (
-            <div className={`log-row ${entry.level}`} key={`${entry.timestamp}-${idx}`}>
-              <span className="log-time">{entry.timestamp}</span>
-              <span className="log-msg">{entry.message}</span>
-            </div>
-          ))
-        )}
-      </div>
-    </section>
+      <section className="card">
+        <div className="card-title-row">
+          <div className="card-title">
+            <ScrollText size={16} color="var(--accent)" />
+            {t.logs.title} ({entries.length})
+          </div>
+        </div>
+
+        <div className="log-list">
+          {entries.length === 0 ? (
+            <div className="empty-state">{t.logs.empty}</div>
+          ) : (
+            entries.map((entry, idx) => (
+              <div className={`log-row ${entry.level}`} key={`${entry.timestamp}-${idx}`}>
+                <span className="log-time">{entry.timestamp}</span>
+                <span className="log-msg">{entry.message}</span>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+    </div>
   );
 }

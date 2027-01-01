@@ -22,7 +22,10 @@ fn tray_icon_for_phase(phase: EnginePhase) -> Image<'static> {
         EnginePhase::Armed | EnginePhase::Acting => {
             include_bytes!("../icons/tray-armed.png")
         }
-        EnginePhase::Paused | EnginePhase::Locked | EnginePhase::SessionLimitReached => {
+        EnginePhase::Paused
+        | EnginePhase::Locked
+        | EnginePhase::OutsideWorkHours
+        | EnginePhase::SessionLimitReached => {
             include_bytes!("../icons/tray-paused.png")
         }
         EnginePhase::Dormant => include_bytes!("../icons/tray-dormant.png"),
@@ -38,6 +41,7 @@ fn update_tray_for_phase(app: &AppHandle, phase: EnginePhase) {
             EnginePhase::Armed => "Cortado — Armed & monitoring idle time",
             EnginePhase::Acting => "Cortado — Performing safe activity pulse",
             EnginePhase::Paused => "Cortado — Paused manually",
+            EnginePhase::OutsideWorkHours => "Cortado — Outside work hours",
             EnginePhase::Locked => "Cortado — Paused (screen locked)",
             EnginePhase::SessionLimitReached => "Cortado — Safety session cap reached",
         };
