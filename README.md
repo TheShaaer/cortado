@@ -1,65 +1,39 @@
 # Cortado
 
 > Lightweight, app-triggered anti-idle & safe mouse utility built with **Tauri v2 (Rust + React)**.
-> Designed **Windows-first**, with a clean OS abstraction layer (`PlatformAdapter`) ready for **macOS**.
+> Designed **Windows-first**, with a cross-platform `PlatformAdapter` trait ready for **macOS**.
 
-## Why Cortado?
+## Features (v0.2)
 
-When reading physical documents or taking notes beside your desk while a work time-tracker is running, existing mouse jigglers either stay active 24/7 or blindly wiggle/click over open windows.
+### Core & Trigger Intelligence
+- **Visual App Picker with Native Windows Icons:** Extracts real 32×32 `.exe` icons from running Windows apps via `SHGetFileInfoW`, plus 1-click **Tracker Presets** (Hubstaff, Time Doctor, Upwork, Microsoft Teams, Slack, Toggl Track, Clockify, Zoom).
+- **Per-App Profiles & Frontmost-Only Option:** Customize independent idle timeout, pre-idle buffer, and safe action mode per trigger app (when multiple trigger apps run simultaneously, the strictest timeout wins).
+- **Weekly Work Hours & Blackout Breaks:** Configure active workdays (Sun–Thu / Mon–Fri presets, overnight shifts supported) plus scheduled breaks (e.g., lunch/prayer) where Cortado rests automatically.
+- **Smart Pre-Idle Buffer + Natural Jitter:** Measures real OS idle time (`GetLastInputInfo`) and intervenes just before your tracker timeout.
 
-Cortado solves this with four core principles:
+### Safe Actions & Smart Guards
+- **4 Safe Action Modes:**
+  1. **Auto Empty Space (Default):** Verifies non-interactive surface via Windows UI Automation (`IUIAutomation`) before clicking; falls back cleanly to smooth movement if unsafe.
+  2. **Pinned Safe Spot:** 3-second hover capture with instant UIA safety verification.
+  3. **Safe Micro-Scroll (±1):** Subtle wheel pulse without moving the cursor.
+  4. **Move Only:** Smooth curved Bezier cursor arc with zero clicks.
+- **Dry-Run Visual Verify:** Inspect the verified UIA coordinate & control type without clicking.
+- **Instant User Yield:** Aborts the millisecond you physically move your mouse.
+- **Meeting Guard (Camera/Mic):** Detects active webcam/microphone calls via Windows ConsentStore and suppresses clicks automatically.
+- **Low-Battery Guard, Lock-Screen Guard & Anti-Forget Cap:** Auto-pauses on low battery, desktop lock/UAC, or extended unattended sessions (with a 5-minute pre-cap warning).
+- **Quick Presentation Keep-Awake Timer:** 30m / 60m / 120m quick override from Status or System Tray.
+- **Windows Background Reliability:** Dedicated native Rust OS thread (immune to WebView2 throttling), Windows 11 EcoQoS opt-out (`SetProcessInformation`), dynamic `SetThreadExecutionState`, Single-Instance guard, Close-to-Tray, optional Monochrome Tray Icon, and Global Hotkey (`Ctrl+Alt+P`).
+- **100% Local & Private:** Arabic (RTL) + English (LTR), Dark & Light themes, 7-day local insights, and JSON config export/import.
 
-1. **Dormant by Default (Multi-App Triggers):** Sits silently in the System Tray until one or more user-selected trigger apps open — then disarms automatically the moment they close.
-2. **Pre-Idle Smart Trigger:** Monitors real OS idle time (`GetLastInputInfo`) and intervenes *just before* your tracker's idle threshold (e.g., around 9m00s–9m15s for a 10-minute timeout) with subtle natural jitter.
-3. **Safe Empty-Space Clicking & Smooth Movement:**
-   - **Auto Empty Space (Default):** Inspects screen candidates via **Windows UI Automation (`IUIAutomation`)** to verify a non-interactive empty surface (taskbar/desktop pane) before clicking; automatically falls back to smooth movement-only if no safe space is verified.
-   - **Pinned Safe Spot:** 3-second visual hover capture with instant UIA safety check.
-   - **Move Only:** Natural curved Bezier mouse movement with zero click risk.
-   - **Instant Yield:** Aborts immediately the moment you physically touch your mouse.
-4. **Built for Windows Background Reliability:**
-   - Runs the monitoring engine on a **dedicated native Rust OS thread** (immune to WebView2 background tab throttling).
-   - Disables Windows 11 **EcoQoS / Efficiency Mode throttling** (`SetProcessInformation` / `ProcessPowerThrottling`).
-   - Uses **`SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)`** only while Armed so Windows never suspends the watcher, releasing it cleanly when Dormant/Paused.
-   - **Single-Instance Guard**, **Close-to-Tray protection**, **Lock-Screen / UAC Guard**, **Global Emergency Hotkey (`Ctrl+Alt+P`)**, and an **Anti-Forget Max Auto-Session Cap**.
+## Local Development & Verification
 
-## Architecture
-
-```
-src/                        # React + TypeScript lightweight dashboard UI
-src-tauri/src/
-  ├── config.rs             # Sanitized settings & %APPDATA%\Cortado\config.json persistence
-  ├── state.rs              # EnginePhase state machine & local-only activity ring buffer
-  ├── engine.rs             # Dedicated OS monitoring thread (real idle vs synthetic tracking)
-  ├── lib.rs                # Tauri v2 tray lifecycle, single-instance, autostart, global hotkey, IPC
-  └── platform/
-      ├── mod.rs            # Cross-platform PlatformAdapter trait
-      ├── windows.rs        # Win32 + Windows UI Automation implementation (v0.1)
-      └── macos.rs          # macOS adapter scaffold (v0.2: NSWorkspace + CGEvent + IOKit)
-```
-
-## Development
-
-### Prerequisites
-- [Node.js](https://nodejs.org/) (v20+)
-- [Rust](https://rustup.rs/) (stable MSVC toolchain on Windows)
-
-### Run Locally
 ```bash
 npm install
-npm run tauri dev
+npm run tauri dev          # Run locally
+npm run tauri build        # Build Windows .exe / .msi installers
+npm run test:e2e           # Run full local Playwright E2E suite (Edge/Chromium)
+cd src-tauri && cargo test # Run Rust unit + real Windows API integration tests
 ```
 
-### Build Windows Release Installer
-```bash
-npm run tauri build
-```
-
-### Run Rust Unit Tests
-```bash
-cd src-tauri
-cargo test
-```
-
-## Privacy & License
-- **100% Local:** Zero telemetry, zero network requests, all settings and logs stay strictly on your machine.
-- Licensed under the [MIT License](LICENSE).
+## License
+[MIT License](LICENSE)

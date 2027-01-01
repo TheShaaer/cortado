@@ -1,12 +1,25 @@
-import { Pause, Play, ShieldCheck, Sparkles, Zap } from "lucide-react";
+import {
+  AlertTriangle,
+  Battery,
+  Eye,
+  Pause,
+  Play,
+  Sparkles,
+  Timer,
+  Video,
+} from "lucide-react";
 import { getCopy } from "../i18n";
-import type { EngineSnapshot, Language } from "../types";
+import type { DryRunResult, EngineSnapshot, Language } from "../types";
+import { AppIcon } from "./AppIcon";
 
 interface Props {
   snapshot: EngineSnapshot;
   language: Language;
+  dryRun: DryRunResult | null;
   onTogglePause: () => void;
   onTestNudge: () => void;
+  onDryRun: () => void;
+  onSetPresentation: (minutes: number) => void;
 }
 
 function fmtMMSS(totalSecs: number): string {
@@ -15,157 +28,232 @@ function fmtMMSS(totalSecs: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export function StatusHero({ snapshot, language, onTogglePause, onTestNudge }: Props) {
+export function StatusHero({
+  snapshot,
+  language,
+  dryRun,
+  onTogglePause,
+  onTestNudge,
+  onDryRun,
+  onSetPresentation,
+}: Props) {
   const t = getCopy(language);
   const phaseInfo = t.phases[snapshot.phase];
 
   const tone =
-    snapshot.phase === "armed"
-      ? "emerald"
+    snapshot.phase === "armed" || snapshot.phase === "presentation_override"
+      ? "green"
       : snapshot.phase === "acting"
-        ? "sky"
+        ? "blue"
         : snapshot.phase === "session_limit_reached"
           ? "rose"
-          : snapshot.phase === "paused" ||
-              snapshot.phase === "locked" ||
-              snapshot.phase === "outside_work_hours"
-            ? "amber"
-            : "";
+          : snapshot.phase === "dormant"
+            ? ""
+            : "amber";
 
-  const isLive = snapshot.phase === "armed" || snapshot.phase === "acting";
-  const progress = isLive
-    ? Math.min(1, snapshot.idle_secs / Math.max(1, snapshot.next_action_at_secs))
+  const isArmed = snapshot.phase === "armed" || snapshot.phase === "acting";
+  const pct = isArmed
+    ? Math.min(100, Math.round((snapshot.idle_secs / Math.max(1, snapshot.next_action_at_secs)) * 100))
     : 0;
 
-  const radius = 78;
-  const circumference = 2 * Math.PI * radius;
-  const dashOffset = circumference * (1 - progress);
-  const ringStroke =
-    snapshot.phase === "armed"
-      ? "var(--emerald)"
-      : snapshot.phase === "acting"
-        ? "var(--sky)"
-        : "var(--accent)";
-
-  const profileLabel =
+  const profileText =
     snapshot.active_profile_label === "Global"
-      ? t.overview.globalProfile
+      ? t.overview.global
       : snapshot.active_profile_label;
 
+  const maxNudges = Math.max(1, ...snapshot.weekly_stats.map((d) => d.nudges));
+
   return (
-    <div className="page-wrap">
-      <div className="page-header">
+    <div className="view">
+      <div className="view-head">
         <div>
           <h1>{t.nav.overview}</h1>
           <p>{phaseInfo.desc}</p>
         </div>
-        <span className={`pill ${tone}`}>
-          <span className={`dot ${isLive ? "pulse" : ""}`} />
+        <span className={`badge ${tone}`}>
+          <span className="dot" />
           {phaseInfo.label}
         </span>
       </div>
 
-      <section className="card overview-hero">
-        <div className="ring-wrap">
-          <svg className="ring-svg" viewBox="0 0 186 186">
-            <circle className="ring-bg" cx="93" cy="93" r={radius} />
-            <circle
-              className="ring-fg"
-              cx="93"
-              cy="93"
-              r={radius}
-              stroke={ringStroke}
-              strokeDasharray={circumference}
-              strokeDashoffset={dashOffset}
-            />
-          </svg>
-          <div className="ring-center">
-            <span className="ring-time tabular">
-              {isLive ? fmtMMSS(snapshot.remaining_secs) : fmtMMSS(snapshot.idle_secs)}
-            </span>
-            <span className="ring-caption">
-              {isLive ? t.overview.nextTrigger : t.overview.idleNow}
-            </span>
-          </div>
+      {/* Pre-cap warning & Meeting guard alerts */}
+      {snapshot.pre_cap_warning_mins !== null && (
+        <div className="notice amber">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <AlertTriangle size={14} />
+            {t.overview.preCapWarnPrefix} {snapshot.pre_cap_warning_mins} {t.overview.preCapWarnSuffix}
+          </span>
         </div>
+      )}
 
-        <div className="hero-details">
-          <div>
-            <h2>
-              {snapshot.phase === "armed"
-                ? `${phaseInfo.title} ${fmtMMSS(snapshot.remaining_secs)}`
-                : phaseInfo.title}
-            </h2>
-            <p className="card-sub" style={{ marginTop: 4 }}>
-              {snapshot.active_triggers.length > 0
-                ? `${t.overview.activeApps}: ${snapshot.active_triggers.join(" • ")}`
-                : t.overview.noActiveApps}
-            </p>
+      {snapshot.meeting_detected && (
+        <div className="notice blue">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <Video size={14} />
+            {t.overview.meetingActive}
+          </span>
+        </div>
+      )}
+
+      {/* Compact Desktop Status Card */}
+      <section className="panel">
+        <div className="status-top">
+          <div className="status-left">
+            <div>
+              <div className="status-time tabular">
+                {snapshot.phase === "presentation_override"
+                  ? fmtMMSS(snapshot.presentation_remaining_secs)
+                  : isArmed
+                    ? fmtMMSS(snapshot.remaining_secs)
+                    : fmtMMSS(snapshot.idle_secs)}
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
+                {isArmed
+                  ? `${t.overview.nextIn} • ${t.overview.idleLabel} ${fmtMMSS(snapshot.idle_secs)} • ${t.overview.profile}: ${profileText}`
+                  : `${t.overview.idleLabel} • ${t.overview.todayPulses}: ${snapshot.nudges_today} ${t.overview.nudgesUnit}`}
+              </div>
+            </div>
           </div>
 
-          <div className="hero-actions">
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <button
-              className={`btn ${snapshot.manual_paused ? "btn-primary" : "btn-amber"}`}
+              className={`btn ${snapshot.manual_paused ? "btn-primary" : ""}`}
               onClick={onTogglePause}
             >
-              {snapshot.manual_paused ? <Play size={15} /> : <Pause size={15} />}
+              {snapshot.manual_paused ? <Play size={13} /> : <Pause size={13} />}
               {snapshot.manual_paused ? t.actions.resume : t.actions.pause}
             </button>
+            <button className="btn" onClick={onDryRun}>
+              <Eye size={13} />
+              {t.actions.dryRun}
+            </button>
             <button className="btn" onClick={onTestNudge}>
-              <Sparkles size={15} />
+              <Sparkles size={13} />
               {t.actions.testNudge}
             </button>
           </div>
+        </div>
 
-          {snapshot.last_action_summary && (
-            <div className="callout">
-              <strong>{t.overview.lastAction}:</strong> {snapshot.last_action_summary}
-            </div>
+        <div className="progress-line">
+          <div className="progress-bar" style={{ width: `${pct}%` }} />
+        </div>
+
+        <div className="active-apps-strip">
+          <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+            {t.overview.activeNow}:
+          </span>
+          {snapshot.active_trigger_items.length > 0 ? (
+            snapshot.active_trigger_items.map((item) => (
+              <span className="app-chip" key={item.process_name}>
+                <AppIcon iconDataUrl={item.icon_data_url} name={item.name} size={20} />
+                {item.name}
+              </span>
+            ))
+          ) : (
+            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              {t.overview.noActiveApps}
+            </span>
           )}
         </div>
+
+        {dryRun && (
+          <div className="notice" style={{ marginTop: 10 }}>
+            <span dir="ltr">{dryRun.summary}</span>
+            {dryRun.target_x !== null && dryRun.target_y !== null && (
+              <span className="badge green tabular" dir="ltr">
+                ({dryRun.target_x}, {dryRun.target_y}) • {dryRun.control_type}
+              </span>
+            )}
+          </div>
+        )}
       </section>
 
-      <div className="metrics-grid">
-        <div className="metric-card">
-          <span className="metric-label">{t.overview.idleNow}</span>
-          <span className="metric-value tabular">{fmtMMSS(snapshot.idle_secs)}</span>
-        </div>
-        <div className="metric-card">
-          <span className="metric-label">{t.overview.trackerLimit}</span>
-          <span className="metric-value tabular">{fmtMMSS(snapshot.active_threshold_secs)}</span>
-        </div>
-        <div className="metric-card">
-          <span className="metric-label">{t.overview.activeProfile}</span>
-          <span className="metric-value" style={{ fontSize: 15 }}>
-            {profileLabel}
-          </span>
-        </div>
-        <div className="metric-card">
-          <span className="metric-label">{t.overview.nudgesToday}</span>
-          <span className="metric-value tabular">{snapshot.nudges_today}</span>
-        </div>
-      </div>
-
-      <section className="card">
-        <div className="card-title-row">
-          <div className="card-title">
-            <ShieldCheck size={16} color="var(--emerald)" />
-            {t.overview.osProtection}
+      {/* Quick Presentation Keep-Awake Override (Tier 2 #28) */}
+      <section className="panel-tight">
+        <div className="row-item">
+          <div className="row-copy" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Timer size={15} color="var(--text-muted)" />
+            <div>
+              <strong>{t.overview.presentationTitle}</strong>
+              {snapshot.presentation_remaining_secs > 0 && (
+                <span className="tabular">{fmtMMSS(snapshot.presentation_remaining_secs)}</span>
+              )}
+            </div>
+          </div>
+          <div className="seg-group">
+            {[0, 30, 60, 120].map((mins) => {
+              const isOn =
+                (mins === 0 && snapshot.presentation_remaining_secs === 0) ||
+                (mins > 0 &&
+                  snapshot.presentation_remaining_secs > 0 &&
+                  Math.ceil(snapshot.presentation_remaining_secs / 60) <= mins &&
+                  Math.ceil(snapshot.presentation_remaining_secs / 60) >
+                    (mins === 30 ? 0 : mins === 60 ? 30 : 60));
+              return (
+                <button
+                  key={mins}
+                  className={`seg-item ${isOn ? "active" : ""}`}
+                  onClick={() => onSetPresentation(mins)}
+                >
+                  {mins === 0 ? t.overview.presentationOff : `${mins}${t.overview.minsUnit}`}
+                </button>
+              );
+            })}
           </div>
         </div>
-        <div className="chip-row">
-          <span className={`pill ${snapshot.os_eco_qos_disabled ? "emerald" : ""}`}>
-            <ShieldCheck size={13} />
-            {snapshot.os_eco_qos_disabled ? t.overview.ecoQosOn : t.overview.ecoQosOff}
+      </section>
+
+      {/* Weekly Local Insights (Tier 2 #25) */}
+      <section className="panel">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <span className="section-label" style={{ marginBottom: 0 }}>
+            {t.overview.weeklyTitle}
           </span>
-          <span className={`pill ${snapshot.os_keep_awake_active ? "emerald" : ""}`}>
-            <Zap size={13} />
-            {snapshot.os_keep_awake_active ? t.overview.keepAwakeOn : t.overview.keepAwakeOff}
+          <span style={{ fontSize: 11.5, color: "var(--text-muted)" }} className="tabular">
+            {t.overview.todayPulses}: {snapshot.nudges_today} {t.overview.nudgesUnit}
           </span>
-          <span className="pill">{t.overview.trayGuard}</span>
-          <span className="pill">{t.overview.hotkeyGuard}</span>
+        </div>
+
+        <div className="chart-bars">
+          {snapshot.weekly_stats.map((day) => {
+            const hPct = day.nudges > 0 ? Math.max(14, Math.round((day.nudges / maxNudges) * 100)) : 5;
+            const shortDay = day.date.slice(5);
+            return (
+              <div
+                className="chart-col"
+                key={day.date}
+                title={`${day.date}: ${day.nudges} ${t.overview.nudgesUnit}, ${day.armed_mins}${t.overview.minsUnit}`}
+              >
+                <div className="chart-bar-wrap">
+                  <div
+                    className={`chart-bar ${day.nudges === 0 ? "zero" : ""}`}
+                    style={{ height: `${hPct}%` }}
+                  />
+                </div>
+                <span className="chart-lbl tabular">{shortDay}</span>
+              </div>
+            );
+          })}
         </div>
       </section>
+
+      {/* Compact OS Reliability Strip */}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+        <span className={`badge ${snapshot.os_eco_qos_disabled ? "green" : ""}`}>
+          {t.overview.ecoQos}
+        </span>
+        <span className={`badge ${snapshot.os_keep_awake_active ? "green" : ""}`}>
+          {t.overview.keepAwake}
+        </span>
+        {snapshot.battery_percent !== null && (
+          <span className={`badge ${snapshot.on_battery ? "amber" : ""}`}>
+            <Battery size={12} />
+            {snapshot.battery_percent}%
+          </span>
+        )}
+        <span className="badge">{t.overview.tray}</span>
+        <span className="badge">Ctrl+Alt+P</span>
+      </div>
     </div>
   );
 }

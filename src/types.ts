@@ -1,4 +1,8 @@
-export type ActionMode = "auto_empty_space" | "pinned_safe_spot" | "move_only";
+export type ActionMode =
+  | "auto_empty_space"
+  | "pinned_safe_spot"
+  | "micro_scroll"
+  | "move_only";
 
 export type EnginePhase =
   | "dormant"
@@ -6,8 +10,11 @@ export type EnginePhase =
   | "acting"
   | "paused"
   | "outside_work_hours"
+  | "in_break"
+  | "low_battery"
   | "locked"
-  | "session_limit_reached";
+  | "session_limit_reached"
+  | "presentation_override";
 
 export type Language = "ar" | "en";
 export type ThemeMode = "dark" | "light";
@@ -26,6 +33,8 @@ export interface TriggerApp {
   name: string;
   process_name: string;
   enabled: boolean;
+  only_when_frontmost?: boolean;
+  icon_data_url?: string | null;
   profile?: AppProfile | null;
 }
 
@@ -33,6 +42,16 @@ export interface SafePoint {
   x: number;
   y: number;
   label: string;
+  monitor_index?: number | null;
+}
+
+export interface BreakWindow {
+  id: string;
+  label: string;
+  start_hour: number;
+  start_minute: number;
+  end_hour: number;
+  end_minute: number;
 }
 
 export interface WorkSchedule {
@@ -43,6 +62,7 @@ export interface WorkSchedule {
   start_minute: number;
   end_hour: number;
   end_minute: number;
+  breaks: BreakWindow[];
 }
 
 export interface AppConfig {
@@ -63,6 +83,11 @@ export interface AppConfig {
   work_schedule: WorkSchedule;
   language: Language;
   theme: ThemeMode;
+  pause_on_low_battery: boolean;
+  low_battery_threshold_pct: number;
+  meeting_mode_guard: boolean;
+  preferred_monitor_index: number | null;
+  monochrome_tray_icon: boolean;
 }
 
 export interface ActivityEntry {
@@ -71,9 +96,22 @@ export interface ActivityEntry {
   message: string;
 }
 
+export interface ActiveTriggerInfo {
+  name: string;
+  process_name: string;
+  icon_data_url?: string | null;
+}
+
+export interface DailyStat {
+  date: string;
+  nudges: number;
+  armed_mins: number;
+}
+
 export interface EngineSnapshot {
   phase: EnginePhase;
   active_triggers: string[];
+  active_trigger_items: ActiveTriggerInfo[];
   active_profile_label: string;
   active_threshold_secs: number;
   idle_secs: number;
@@ -83,7 +121,13 @@ export interface EngineSnapshot {
   os_keep_awake_active: boolean;
   os_eco_qos_disabled: boolean;
   auto_session_elapsed_mins: number;
+  pre_cap_warning_mins: number | null;
+  presentation_remaining_secs: number;
+  meeting_detected: boolean;
+  battery_percent: number | null;
+  on_battery: boolean;
   nudges_today: number;
+  weekly_stats: DailyStat[];
   last_action_summary: string | null;
   activity_log: ActivityEntry[];
 }
@@ -91,8 +135,20 @@ export interface EngineSnapshot {
 export interface RunningProcess {
   process_name: string;
   display_name: string;
+  exe_path?: string | null;
+  icon_data_url?: string | null;
   has_window: boolean;
   pid: number;
+}
+
+export interface MonitorInfo {
+  index: number;
+  label: string;
+  is_primary: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface SafeSpotInspection {
@@ -102,4 +158,14 @@ export interface SafeSpotInspection {
   control_type: string;
   window_class: string;
   reason: string;
+}
+
+export interface DryRunResult {
+  mode: ActionMode;
+  would_click: boolean;
+  target_x: number | null;
+  target_y: number | null;
+  control_type: string;
+  window_class: string;
+  summary: string;
 }

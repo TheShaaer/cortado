@@ -1,30 +1,46 @@
-import { Clock, Crosshair, MousePointerClick, Shield } from "lucide-react";
+import { Crosshair, Download, Upload } from "lucide-react";
 import { useState } from "react";
 import { getCopy } from "../i18n";
-import type { ActionMode, AppConfig, Language, SafeSpotInspection } from "../types";
+import type {
+  ActionMode,
+  AppConfig,
+  Language,
+  MonitorInfo,
+  SafeSpotInspection,
+} from "../types";
 
 interface Props {
   config: AppConfig;
   language: Language;
+  monitors: MonitorInfo[];
   onChange: (patch: Partial<AppConfig>) => void;
   onCaptureSafeSpot: () => Promise<SafeSpotInspection | null>;
+  onExportJson: () => Promise<void>;
+  onImportJson: (raw: string) => Promise<boolean>;
 }
 
-function fmtMinSec(secs: number): string {
-  const m = Math.floor(secs / 60);
-  const s = secs % 60;
-  return `${m}:${String(s).padStart(2, "0")}`;
-}
-
-export function SafeActionCard({ config, language, onChange, onCaptureSafeSpot }: Props) {
+export function SafeActionCard({
+  config,
+  language,
+  monitors,
+  onChange,
+  onCaptureSafeSpot,
+  onExportJson,
+  onImportJson,
+}: Props) {
   const t = getCopy(language);
   const [capturing, setCapturing] = useState(false);
   const [lastInspection, setLastInspection] = useState<SafeSpotInspection | null>(null);
+  const [showImport, setShowImport] = useState(false);
+  const [importText, setImportText] = useState("");
 
-  const modes: ActionMode[] = ["auto_empty_space", "pinned_safe_spot", "move_only"];
+  const modes: ActionMode[] = [
+    "auto_empty_space",
+    "pinned_safe_spot",
+    "micro_scroll",
+    "move_only",
+  ];
   const thresholdMins = Math.max(1, Math.round(config.idle_threshold_secs / 60));
-  const maxTrigger = Math.max(15, config.idle_threshold_secs - config.pre_trigger_buffer_secs);
-  const minTrigger = Math.max(15, maxTrigger - config.random_jitter_secs);
 
   const handleCapture = async () => {
     setCapturing(true);
@@ -37,29 +53,23 @@ export function SafeActionCard({ config, language, onChange, onCaptureSafeSpot }
   };
 
   return (
-    <div className="page-wrap">
-      <div className="page-header">
+    <div className="view">
+      <div className="view-head">
         <div>
           <h1>{t.safety.title}</h1>
           <p>{t.safety.subtitle}</p>
         </div>
       </div>
 
-      {/* Mode Selection */}
-      <section className="card">
-        <div className="card-title-row">
-          <div className="card-title">
-            <MousePointerClick size={16} color="var(--accent)" />
-            {t.safety.modeSection}
-          </div>
-        </div>
-
-        <div className="mode-grid">
+      {/* Default Action Mode (4 compact tiles) */}
+      <section className="panel">
+        <div className="section-label">{t.safety.actionTitle}</div>
+        <div className="mode-grid-4">
           {modes.map((id) => (
             <button
               key={id}
               type="button"
-              className={`mode-card ${config.action_mode === id ? "selected" : ""}`}
+              className={`mode-tile ${config.action_mode === id ? "selected" : ""}`}
               onClick={() => onChange({ action_mode: id })}
             >
               <strong>{t.safety.modes[id].title}</strong>
@@ -69,230 +79,312 @@ export function SafeActionCard({ config, language, onChange, onCaptureSafeSpot }
         </div>
 
         {config.action_mode === "pinned_safe_spot" && (
-          <div className="spot-panel">
+          <div className="notice" style={{ marginTop: 10 }}>
             <div>
-              <div style={{ fontSize: 13.5, fontWeight: 600 }}>
+              <strong>
                 {config.safe_point
-                  ? `${t.safety.pinnedTitle}: (${config.safe_point.x}, ${config.safe_point.y}) — ${config.safe_point.label}`
-                  : t.safety.noSpot}
-              </div>
-              <p className="card-sub">{t.safety.pinnedHint}</p>
+                  ? `(${config.safe_point.x}, ${config.safe_point.y}) • ${config.safe_point.label}`
+                  : t.safety.pinnedNone}
+              </strong>
               {lastInspection && (
-                <p
-                  style={{
-                    fontSize: 12,
-                    marginTop: 4,
-                    color: lastInspection.is_safe ? "var(--emerald-text)" : "var(--amber-text)",
-                  }}
-                >
-                  UIA: {lastInspection.reason} ({lastInspection.window_class})
-                </p>
+                <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
+                  {lastInspection.reason} ({lastInspection.window_class})
+                </div>
               )}
             </div>
-            <button className="btn btn-primary btn-sm" onClick={handleCapture} disabled={capturing}>
-              <Crosshair size={14} />
+            <button className="btn btn-primary btn-xs" onClick={handleCapture} disabled={capturing}>
+              <Crosshair size={13} />
               {capturing ? t.actions.capturingSpot : t.actions.captureSpot}
             </button>
           </div>
         )}
+      </section>
 
-        <div className="settings-group" style={{ marginTop: 14 }}>
-          <div className="setting-row">
-            <div className="setting-copy" style={{ flex: 1 }}>
-              <strong>{t.safety.clicksPerPulse}</strong>
-              <span className="tabular">
-                {config.action_mode === "move_only" ? "0" : config.click_count}
-              </span>
-            </div>
-            <input
-              type="range"
-              className="range"
-              style={{ maxWidth: 200 }}
-              min={1}
-              max={5}
-              disabled={config.action_mode === "move_only"}
-              value={config.click_count}
-              onChange={(e) => onChange({ click_count: Number(e.target.value) })}
-            />
+      {/* Timing & Multi-Monitor Grouped Rows */}
+      <section className="panel-tight">
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.timeout}</strong>
           </div>
+          <div className="chip-picker">
+            {[3, 5, 10, 15, 20].map((m) => (
+              <button
+                key={m}
+                className={`chip-opt ${thresholdMins === m ? "selected" : ""}`}
+                onClick={() => onChange({ idle_threshold_secs: m * 60 })}
+              >
+                {m} {t.triggers.min}
+              </button>
+            ))}
+          </div>
+        </div>
 
-          <div className="setting-row">
-            <div className="setting-copy">
-              <strong>{t.safety.returnCursor}</strong>
-              <span>{t.safety.returnCursorDesc}</span>
-            </div>
-            <input
-              type="checkbox"
-              className="switch"
-              checked={config.return_cursor}
-              onChange={(e) => onChange({ return_cursor: e.target.checked })}
-            />
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.buffer}</strong>
+          </div>
+          <div className="chip-picker">
+            {[20, 30, 45, 60, 90].map((s) => (
+              <button
+                key={s}
+                className={`chip-opt ${config.pre_trigger_buffer_secs === s ? "selected" : ""}`}
+                onClick={() => onChange({ pre_trigger_buffer_secs: s })}
+              >
+                {s} {t.triggers.sec}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.jitter}</strong>
+          </div>
+          <div className="chip-picker">
+            {[0, 10, 15, 25].map((s) => (
+              <button
+                key={s}
+                className={`chip-opt ${config.random_jitter_secs === s ? "selected" : ""}`}
+                onClick={() => onChange({ random_jitter_secs: s })}
+              >
+                ±{s} {t.triggers.sec}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.clicks}</strong>
+          </div>
+          <div className="chip-picker">
+            {[1, 2, 3].map((c) => (
+              <button
+                key={c}
+                disabled={config.action_mode === "move_only" || config.action_mode === "micro_scroll"}
+                className={`chip-opt ${config.click_count === c ? "selected" : ""}`}
+                onClick={() => onChange({ click_count: c })}
+              >
+                {c}×
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.monitorLabel}</strong>
+          </div>
+          <select
+            className="select"
+            value={config.preferred_monitor_index === null ? "auto" : String(config.preferred_monitor_index)}
+            onChange={(e) =>
+              onChange({
+                preferred_monitor_index: e.target.value === "auto" ? null : Number(e.target.value),
+              })
+            }
+          >
+            <option value="auto">{t.safety.monitorAuto}</option>
+            {monitors.map((m) => (
+              <option key={m.index} value={String(m.index)}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.returnCursor}</strong>
+          </div>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={config.return_cursor}
+            onChange={(e) => onChange({ return_cursor: e.target.checked })}
+          />
+        </div>
+
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.antiForget}</strong>
+          </div>
+          <div className="chip-picker">
+            {[0, 60, 120, 180, 240].map((m) => (
+              <button
+                key={m}
+                className={`chip-opt ${config.max_auto_session_mins === m ? "selected" : ""}`}
+                onClick={() => onChange({ max_auto_session_mins: m })}
+              >
+                {m === 0 ? "Off" : `${m / 60}h`}
+              </button>
+            ))}
           </div>
         </div>
       </section>
 
-      {/* Pre-Idle Timing */}
-      <section className="card field-stack">
-        <div className="card-title">
-          <Clock size={16} color="var(--sky)" />
-          {t.safety.timingSection}
-        </div>
-
-        <div className="field">
-          <div className="field-label">
-            <span>{t.safety.trackerTimeout}</span>
-            <span className="field-value tabular">
-              {thresholdMins} {t.triggers.minutes}
-            </span>
+      {/* Smart Guards & Windows Reliability */}
+      <section className="panel-tight">
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.meetingGuard}</strong>
+            <span>{t.safety.meetingGuardDesc}</span>
           </div>
           <input
-            type="range"
-            className="range"
-            min={1}
-            max={30}
-            value={thresholdMins}
-            onChange={(e) => onChange({ idle_threshold_secs: Number(e.target.value) * 60 })}
+            type="checkbox"
+            className="switch"
+            checked={config.meeting_mode_guard}
+            onChange={(e) => onChange({ meeting_mode_guard: e.target.checked })}
           />
         </div>
 
-        <div className="field">
-          <div className="field-label">
-            <span>{t.safety.preBuffer}</span>
-            <span className="field-value tabular">
-              {config.pre_trigger_buffer_secs} {t.triggers.seconds}
-            </span>
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.batteryGuard}</strong>
+            <span>{t.safety.batteryGuardDesc}</span>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {config.pause_on_low_battery && (
+              <select
+                className="select"
+                value={String(config.low_battery_threshold_pct)}
+                onChange={(e) => onChange({ low_battery_threshold_pct: Number(e.target.value) })}
+              >
+                {[15, 20, 25, 30].map((p) => (
+                  <option key={p} value={String(p)}>
+                    {p}%
+                  </option>
+                ))}
+              </select>
+            )}
+            <input
+              type="checkbox"
+              className="switch"
+              checked={config.pause_on_low_battery}
+              onChange={(e) => onChange({ pause_on_low_battery: e.target.checked })}
+            />
+          </div>
+        </div>
+
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.lockGuard}</strong>
           </div>
           <input
-            type="range"
-            className="range"
-            min={10}
-            max={Math.min(180, Math.max(15, config.idle_threshold_secs - 20))}
-            step={5}
-            value={config.pre_trigger_buffer_secs}
-            onChange={(e) => onChange({ pre_trigger_buffer_secs: Number(e.target.value) })}
+            type="checkbox"
+            className="switch"
+            checked={config.pause_on_lock_screen}
+            onChange={(e) => onChange({ pause_on_lock_screen: e.target.checked })}
           />
         </div>
 
-        <div className="field">
-          <div className="field-label">
-            <span>{t.safety.jitter}</span>
-            <span className="field-value tabular">
-              0–{config.random_jitter_secs} {t.triggers.seconds}
-            </span>
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.keepAwake}</strong>
           </div>
           <input
-            type="range"
-            className="range"
-            min={0}
-            max={45}
-            step={5}
-            value={config.random_jitter_secs}
-            onChange={(e) => onChange({ random_jitter_secs: Number(e.target.value) })}
+            type="checkbox"
+            className="switch"
+            checked={config.keep_system_awake_when_armed}
+            onChange={(e) => onChange({ keep_system_awake_when_armed: e.target.checked })}
           />
         </div>
 
-        <div className="callout tabular">
-          {t.safety.timingCalloutPrefix} <strong>{fmtMinSec(minTrigger)}</strong>{" "}
-          {t.safety.timingCalloutAnd} <strong>{fmtMinSec(maxTrigger)}</strong> —{" "}
-          {t.safety.timingCalloutBefore} <strong>{thresholdMins} {t.triggers.minutes}</strong>.
-        </div>
-
-        <div className="field">
-          <div className="field-label">
-            <span>{t.safety.antiForget}</span>
-            <span className="field-value tabular">
-              {config.max_auto_session_mins === 0
-                ? t.safety.disabled
-                : `${config.max_auto_session_mins} ${t.triggers.minutes}`}
-            </span>
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.keepDisplay}</strong>
           </div>
           <input
-            type="range"
-            className="range"
-            min={0}
-            max={360}
-            step={15}
-            value={config.max_auto_session_mins}
-            onChange={(e) => onChange({ max_auto_session_mins: Number(e.target.value) })}
+            type="checkbox"
+            className="switch"
+            checked={config.keep_display_awake_when_armed}
+            onChange={(e) => onChange({ keep_display_awake_when_armed: e.target.checked })}
+          />
+        </div>
+
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.monoTray}</strong>
+          </div>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={config.monochrome_tray_icon}
+            onChange={(e) => onChange({ monochrome_tray_icon: e.target.checked })}
+          />
+        </div>
+
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.autostart}</strong>
+          </div>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={config.start_with_windows}
+            onChange={(e) => onChange({ start_with_windows: e.target.checked })}
+          />
+        </div>
+
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.startMin}</strong>
+          </div>
+          <input
+            type="checkbox"
+            className="switch"
+            checked={config.start_minimized_to_tray}
+            onChange={(e) => onChange({ start_minimized_to_tray: e.target.checked })}
           />
         </div>
       </section>
 
-      {/* Windows Background Reliability */}
-      <section className="card">
-        <div className="card-title-row">
-          <div className="card-title">
-            <Shield size={16} color="var(--emerald)" />
-            {t.safety.systemSection}
+      {/* Tier 2 #24: JSON Export / Import */}
+      <section className="panel-tight">
+        <div className="row-item">
+          <div className="row-copy">
+            <strong>{t.safety.backupTitle}</strong>
+            <span>{t.safety.backupDesc}</span>
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button className="btn btn-xs" onClick={onExportJson}>
+              <Download size={12} />
+              {t.actions.exportJson}
+            </button>
+            <button className="btn btn-xs" onClick={() => setShowImport(!showImport)}>
+              <Upload size={12} />
+              {t.actions.importJson}
+            </button>
           </div>
         </div>
-
-        <div className="settings-group">
-          <div className="setting-row">
-            <div className="setting-copy">
-              <strong>{t.safety.keepAwake}</strong>
-              <span>{t.safety.keepAwakeDesc}</span>
-            </div>
-            <input
-              type="checkbox"
-              className="switch"
-              checked={config.keep_system_awake_when_armed}
-              onChange={(e) => onChange({ keep_system_awake_when_armed: e.target.checked })}
+        {showImport && (
+          <div className="profile-box">
+            <textarea
+              className="textarea"
+              rows={4}
+              placeholder={t.safety.importPlaceholder}
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
             />
-          </div>
-
-          <div className="setting-row">
-            <div className="setting-copy">
-              <strong>{t.safety.keepDisplay}</strong>
-              <span>{t.safety.keepDisplayDesc}</span>
+            <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+              <button className="btn btn-xs" onClick={() => setShowImport(false)}>
+                {t.actions.cancel}
+              </button>
+              <button
+                className="btn btn-primary btn-xs"
+                onClick={async () => {
+                  const ok = await onImportJson(importText);
+                  if (ok) {
+                    setImportText("");
+                    setShowImport(false);
+                  }
+                }}
+              >
+                {t.actions.applyImport}
+              </button>
             </div>
-            <input
-              type="checkbox"
-              className="switch"
-              checked={config.keep_display_awake_when_armed}
-              onChange={(e) => onChange({ keep_display_awake_when_armed: e.target.checked })}
-            />
           </div>
-
-          <div className="setting-row">
-            <div className="setting-copy">
-              <strong>{t.safety.pauseLock}</strong>
-              <span>{t.safety.pauseLockDesc}</span>
-            </div>
-            <input
-              type="checkbox"
-              className="switch"
-              checked={config.pause_on_lock_screen}
-              onChange={(e) => onChange({ pause_on_lock_screen: e.target.checked })}
-            />
-          </div>
-
-          <div className="setting-row">
-            <div className="setting-copy">
-              <strong>{t.safety.autostart}</strong>
-              <span>{t.safety.autostartDesc}</span>
-            </div>
-            <input
-              type="checkbox"
-              className="switch"
-              checked={config.start_with_windows}
-              onChange={(e) => onChange({ start_with_windows: e.target.checked })}
-            />
-          </div>
-
-          <div className="setting-row">
-            <div className="setting-copy">
-              <strong>{t.safety.startMin}</strong>
-              <span>{t.safety.startMinDesc}</span>
-            </div>
-            <input
-              type="checkbox"
-              className="switch"
-              checked={config.start_minimized_to_tray}
-              onChange={(e) => onChange({ start_minimized_to_tray: e.target.checked })}
-            />
-          </div>
-        </div>
+        )}
       </section>
     </div>
   );

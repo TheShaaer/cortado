@@ -1,12 +1,25 @@
-use super::{ActionOutcome, CursorPos, PlatformAdapter, RunningProcess, SafeSpotInspection};
+use super::{
+    ActionOutcome, CursorPos, DryRunResult, MonitorInfo, PlatformAdapter, PowerStatus,
+    RunningProcess, SafeSpotInspection,
+};
 use crate::config::{ActionMode, SafePoint};
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use image::codecs::png::PngEncoder;
+use image::{ColorType, ImageEncoder};
 use rand::Rng;
 use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetDIBits,
+    GetMonitorInfoW, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HDC,
+    HMONITOR, MONITORINFO,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -14,16 +27,22 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Power::{
-    SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+    GetSystemPowerStatus, SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
+    ES_SYSTEM_REQUIRED, SYSTEM_POWER_STATUS,
+};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    REG_QWORD,
 };
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS,
 };
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
-    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-    PROCESS_POWER_THROTTLING_STATE,
+    GetCurrentProcess, OpenProcess, ProcessPowerThrottling, QueryFullProcessImageNameW,
+    SetProcessInformation, PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
@@ -40,16 +59,18 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetLastInputInfo, SendInput, INPUT, INPUT_0, INPUT_MOUSE, LASTINPUTINFO, MOUSEEVENTF_ABSOLUTE,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
-    MOUSEINPUT,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT,
 };
+use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetSystemMetrics, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
-    WindowFromPoint, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    DestroyIcon, EnumWindows, FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetIconInfo, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, WindowFromPoint, HICON, ICONINFO,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 const DESKTOP_READOBJECTS_FLAG: u32 = 0x0001;
+const MONITORINFOF_PRIMARY: u32 = 0x00000001;
 
 const SYSTEM_NOISE_PROCS: &[&str] = &[
     "svchost.exe",
@@ -84,16 +105,281 @@ const SYSTEM_NOISE_PROCS: &[&str] = &[
     "cortado.exe",
 ];
 
-pub struct WindowsAdapter;
+pub struct WindowsAdapter {
+    icon_cache: Mutex<HashMap<String, Option<String>>>,
+}
 
 impl WindowsAdapter {
     pub fn new() -> Self {
-        Self
+        Self {
+            icon_cache: Mutex::new(HashMap::new()),
+        }
     }
 
     fn utf16_to_string(buf: &[u16]) -> String {
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         String::from_utf16_lossy(&buf[..len])
+    }
+
+    fn query_process_exe_path(pid: u32) -> Option<String> {
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok();
+            let _ = CloseHandle(handle);
+            if ok && len > 0 {
+                Some(String::from_utf16_lossy(&buf[..len as usize]))
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Extracts the native 32x32 Windows executable icon as a base64 PNG data URL.
+    fn extract_exe_icon_data_url(&self, exe_path: &str) -> Option<String> {
+        let cache_key = exe_path.to_ascii_lowercase();
+        if let Ok(cache) = self.icon_cache.lock() {
+            if let Some(cached) = cache.get(&cache_key) {
+                return cached.clone();
+            }
+        }
+
+        let extracted = Self::extract_icon_uncached(exe_path);
+        if let Ok(mut cache) = self.icon_cache.lock() {
+            cache.insert(cache_key, extracted.clone());
+        }
+        extracted
+    }
+
+    fn extract_icon_uncached(exe_path: &str) -> Option<String> {
+        unsafe {
+            let wide: Vec<u16> = exe_path.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut shfi: SHFILEINFOW = zeroed();
+            let res = SHGetFileInfoW(
+                PCWSTR(wide.as_ptr()),
+                windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0),
+                Some(&mut shfi),
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON | SHGFI_LARGEICON,
+            );
+            if res == 0 || shfi.hIcon.0.is_null() {
+                return None;
+            }
+
+            let png_url = Self::hicon_to_png_data_url(shfi.hIcon);
+            let _ = DestroyIcon(shfi.hIcon);
+            png_url
+        }
+    }
+
+    unsafe fn hicon_to_png_data_url(hicon: HICON) -> Option<String> {
+        let mut info: ICONINFO = zeroed();
+        if GetIconInfo(hicon, &mut info).is_err() {
+            return None;
+        }
+
+        let size: i32 = 32;
+        let screen_dc = GetDC(HWND::default());
+        if screen_dc.0.is_null() {
+            if !info.hbmColor.0.is_null() {
+                let _ = DeleteObject(info.hbmColor);
+            }
+            if !info.hbmMask.0.is_null() {
+                let _ = DeleteObject(info.hbmMask);
+            }
+            return None;
+        }
+
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        let mut bmi: BITMAPINFO = zeroed();
+        bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = size;
+        bmi.bmiHeader.biHeight = -size; // top-down DIB
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB.0;
+
+        let mut bgra = vec![0u8; (size * size * 4) as usize];
+        let mut got_color = false;
+        if !info.hbmColor.0.is_null() {
+            let lines = GetDIBits(
+                mem_dc,
+                info.hbmColor,
+                0,
+                size as u32,
+                Some(bgra.as_mut_ptr() as *mut _),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            got_color = lines > 0;
+        }
+
+        // If all alpha bytes are 0 (legacy non-alpha icon), apply hbmMask transparency
+        let has_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
+        if got_color && !has_alpha && !info.hbmMask.0.is_null() {
+            let mut mask_bgra = vec![0u8; (size * size * 4) as usize];
+            let mlines = GetDIBits(
+                mem_dc,
+                info.hbmMask,
+                0,
+                size as u32,
+                Some(mask_bgra.as_mut_ptr() as *mut _),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            if mlines > 0 {
+                for (c, m) in bgra.chunks_exact_mut(4).zip(mask_bgra.chunks_exact(4)) {
+                    c[3] = if m[0] > 127 { 0 } else { 255 };
+                }
+            } else {
+                for c in bgra.chunks_exact_mut(4) {
+                    c[3] = 255;
+                }
+            }
+        }
+
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(HWND::default(), screen_dc);
+        if !info.hbmColor.0.is_null() {
+            let _ = DeleteObject(info.hbmColor);
+        }
+        if !info.hbmMask.0.is_null() {
+            let _ = DeleteObject(info.hbmMask);
+        }
+
+        if !got_color {
+            return None;
+        }
+
+        // Convert BGRA -> RGBA
+        let mut rgba = Vec::with_capacity(bgra.len());
+        for px in bgra.chunks_exact(4) {
+            rgba.push(px[2]);
+            rgba.push(px[1]);
+            rgba.push(px[0]);
+            rgba.push(px[3]);
+        }
+
+        let mut png_bytes = Vec::new();
+        let encoder = PngEncoder::new(&mut png_bytes);
+        encoder
+            .write_image(&rgba, size as u32, size as u32, ColorType::Rgba8.into())
+            .ok()?;
+
+        Some(format!("data:image/png;base64,{}", BASE64.encode(png_bytes)))
+    }
+
+    /// Checks Windows CapabilityAccessManager ConsentStore for any actively running webcam/mic app.
+    fn is_consent_device_in_use(device_subkey: &str) -> bool {
+        unsafe {
+            let root_path = format!(
+                "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{device_subkey}"
+            );
+            if Self::check_consent_key_recursive(&root_path) {
+                return true;
+            }
+            let non_packaged = format!("{root_path}\\NonPackaged");
+            Self::check_consent_key_recursive(&non_packaged)
+        }
+    }
+
+    unsafe fn check_consent_key_recursive(path: &str) -> bool {
+        let wide_path: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(wide_path.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return false;
+        }
+
+        let mut idx: u32 = 0;
+        let mut in_use = false;
+        loop {
+            let mut name_buf = [0u16; 256];
+            let mut name_len = name_buf.len() as u32;
+            if RegEnumKeyExW(
+                hkey,
+                idx,
+                PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                PWSTR::null(),
+                None,
+                None,
+            )
+            .is_err()
+            {
+                break;
+            }
+            idx += 1;
+            let sub_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            if sub_name.eq_ignore_ascii_case("NonPackaged") {
+                continue;
+            }
+            let sub_path = format!("{path}\\{sub_name}");
+            if Self::key_has_active_media_session(&sub_path) {
+                in_use = true;
+                break;
+            }
+        }
+        let _ = RegCloseKey(hkey);
+        in_use
+    }
+
+    unsafe fn key_has_active_media_session(sub_path: &str) -> bool {
+        let wide_path: Vec<u16> = sub_path.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(wide_path.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return false;
+        }
+
+        let read_qword = |name: &str| -> Option<u64> {
+            let wname: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut data: u64 = 0;
+            let mut data_len = size_of::<u64>() as u32;
+            let mut reg_type = REG_QWORD;
+            if RegQueryValueExW(
+                hkey,
+                PCWSTR(wname.as_ptr()),
+                None,
+                Some(&mut reg_type),
+                Some(&mut data as *mut u64 as *mut u8),
+                Some(&mut data_len),
+            )
+            .is_ok()
+                && reg_type == REG_QWORD
+            {
+                Some(data)
+            } else {
+                None
+            }
+        };
+
+        let start = read_qword("LastUsedTimeStart").unwrap_or(0);
+        let stop = read_qword("LastUsedTimeStop").unwrap_or(1);
+        let _ = RegCloseKey(hkey);
+        start > 0 && stop == 0
     }
 
     fn to_virtual_desktop_coords(x: i32, y: i32) -> (i32, i32) {
@@ -163,8 +449,25 @@ impl WindowsAdapter {
         }
     }
 
-    /// Moves cursor along a gentle quadratic Bezier arc while watching for physical user movement.
-    /// Returns `Ok(())` if completed, or `Err(())` if the user physically took control (Instant Yield).
+    fn send_micro_scroll(delta: i32) {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: delta as u32,
+                    dwFlags: MOUSEEVENTF_WHEEL,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        unsafe {
+            SendInput(&[input], size_of::<INPUT>() as i32);
+        }
+    }
+
     fn move_cursor_smooth_with_yield(&self, from: CursorPos, to: CursorPos) -> Result<(), ()> {
         let mut rng = rand::thread_rng();
         let dx = (to.x - from.x) as f64;
@@ -172,23 +475,18 @@ impl WindowsAdapter {
         let dist = (dx * dx + dy * dy).sqrt();
         let steps = ((dist / 22.0).round() as i32).clamp(10, 28);
 
-        // Gentle perpendicular curve offset for natural human arc
         let mid_x = (from.x + to.x) as f64 / 2.0 + rng.gen_range(-24.0..=24.0);
         let mid_y = (from.y + to.y) as f64 / 2.0 + rng.gen_range(-18.0..=18.0);
 
         let mut expected = from;
         for step in 1..=steps {
-            // Check whether the physical user moved the cursor away from our last set point
             if let Some(actual) = self.get_cursor_pos() {
-                let err_x = (actual.x - expected.x).abs();
-                let err_y = (actual.y - expected.y).abs();
-                if err_x > 14 || err_y > 14 {
+                if (actual.x - expected.x).abs() > 14 || (actual.y - expected.y).abs() > 14 {
                     return Err(());
                 }
             }
 
             let t = step as f64 / steps as f64;
-            // Smooth ease-in-out cubic
             let ease = if t < 0.5 {
                 4.0 * t * t * t
             } else {
@@ -219,7 +517,6 @@ impl WindowsAdapter {
             UIA_StatusBarControlTypeId => ("StatusBar", true),
             UIA_SeparatorControlTypeId => ("Separator", true),
             UIA_TitleBarControlTypeId => ("TitleBar", true),
-            // Explicitly interactive / unsafe controls
             UIA_ButtonControlTypeId => ("Button", false),
             UIA_EditControlTypeId => ("Edit", false),
             UIA_DocumentControlTypeId => ("Document", false),
@@ -299,13 +596,48 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
     BOOL(1)
 }
 
+unsafe extern "system" fn enum_monitors_proc(
+    hmonitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let list = &mut *(lparam.0 as *mut Vec<MonitorInfo>);
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if GetMonitorInfoW(hmonitor, &mut info).as_bool() {
+        let idx = list.len();
+        let is_primary = (info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        let r = info.rcMonitor;
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        let label = if is_primary {
+            format!("Display {} (Primary • {}×{})", idx + 1, w, h)
+        } else {
+            format!("Display {} ({}×{})", idx + 1, w, h)
+        };
+        list.push(MonitorInfo {
+            index: idx,
+            label,
+            is_primary,
+            x: r.left,
+            y: r.top,
+            width: w,
+            height: h,
+        });
+    }
+    BOOL(1)
+}
+
 impl PlatformAdapter for WindowsAdapter {
     fn apply_process_anti_throttle(&self) -> bool {
         unsafe {
             let state = PROCESS_POWER_THROTTLING_STATE {
                 Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
                 ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
-                StateMask: 0, // Explicitly disable EcoQoS throttling for reliable timer ticks
+                StateMask: 0,
             };
             SetProcessInformation(
                 GetCurrentProcess(),
@@ -326,8 +658,7 @@ impl PlatformAdapter for WindowsAdapter {
             if display {
                 flags |= ES_DISPLAY_REQUIRED;
             }
-            let prev = SetThreadExecutionState(flags);
-            prev.0 != 0
+            SetThreadExecutionState(flags).0 != 0
         }
     }
 
@@ -347,7 +678,65 @@ impl PlatformAdapter for WindowsAdapter {
         }
     }
 
-    fn list_running_processes(&self) -> Vec<RunningProcess> {
+    fn get_power_status(&self) -> PowerStatus {
+        unsafe {
+            let mut status = SYSTEM_POWER_STATUS::default();
+            if GetSystemPowerStatus(&mut status).is_ok() {
+                let on_battery = status.ACLineStatus == 0;
+                let battery_percent = if status.BatteryLifePercent <= 100 {
+                    Some(status.BatteryLifePercent)
+                } else {
+                    None
+                };
+                PowerStatus {
+                    on_battery,
+                    battery_percent,
+                }
+            } else {
+                PowerStatus {
+                    on_battery: false,
+                    battery_percent: None,
+                }
+            }
+        }
+    }
+
+    fn is_meeting_media_active(&self) -> bool {
+        Self::is_consent_device_in_use("webcam") || Self::is_consent_device_in_use("microphone")
+    }
+
+    fn get_foreground_process_name(&self) -> Option<String> {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.0.is_null() {
+                return None;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == 0 {
+                return None;
+            }
+            let path = Self::query_process_exe_path(pid)?;
+            std::path::Path::new(&path)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+        }
+    }
+
+    fn list_monitors(&self) -> Vec<MonitorInfo> {
+        let mut monitors = Vec::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                HDC::default(),
+                None,
+                Some(enum_monitors_proc),
+                LPARAM(&mut monitors as *mut Vec<MonitorInfo> as isize),
+            );
+        }
+        monitors
+    }
+
+    fn list_running_processes(&self, include_icons: bool) -> Vec<RunningProcess> {
         let mut collector = EnumWindowsCollector {
             visible_titles: HashMap::new(),
         };
@@ -375,27 +764,56 @@ impl PlatformAdapter for WindowsAdapter {
                     let lower = exe.to_ascii_lowercase();
                     if !exe.is_empty() && !SYSTEM_NOISE_PROCS.contains(&lower.as_str()) {
                         let has_window = collector.visible_titles.contains_key(&entry.th32ProcessID);
-                        let display_name = collector
-                            .visible_titles
-                            .get(&entry.th32ProcessID)
-                            .cloned()
+                        let raw_title = collector.visible_titles.get(&entry.th32ProcessID);
+                        let friendly = raw_title
+                            .map(|t| {
+                                // Use clean app name segment when window titles contain " - AppName"
+                                let parts: Vec<&str> = t.split(" - ").collect();
+                                if parts.len() >= 2 {
+                                    parts.last().unwrap_or(&t.as_str()).trim().to_string()
+                                } else {
+                                    t.trim().to_string()
+                                }
+                            })
+                            .filter(|s| !s.is_empty())
                             .unwrap_or_else(|| exe.trim_end_matches(".exe").to_string());
 
                         if seen.insert(lower.clone()) {
+                            let exe_path = if include_icons {
+                                Self::query_process_exe_path(entry.th32ProcessID)
+                            } else {
+                                None
+                            };
+                            let icon_data_url = if include_icons {
+                                exe_path
+                                    .as_deref()
+                                    .and_then(|p| self.extract_exe_icon_data_url(p))
+                            } else {
+                                None
+                            };
+
                             results.push(RunningProcess {
                                 process_name: exe,
-                                display_name,
+                                display_name: friendly,
+                                exe_path,
+                                icon_data_url,
                                 has_window,
                                 pid: entry.th32ProcessID,
                             });
                         } else if has_window {
-                            // Upgrade existing entry if another instance of the same exe owns a visible window
                             if let Some(existing) = results
                                 .iter_mut()
                                 .find(|p| p.process_name.eq_ignore_ascii_case(&exe))
                             {
                                 existing.has_window = true;
-                                existing.display_name = display_name;
+                                existing.display_name = friendly;
+                                if include_icons && existing.icon_data_url.is_none() {
+                                    let exe_path = Self::query_process_exe_path(entry.th32ProcessID);
+                                    existing.icon_data_url = exe_path
+                                        .as_deref()
+                                        .and_then(|p| self.extract_exe_icon_data_url(p));
+                                    existing.exe_path = exe_path;
+                                }
                             }
                         }
                     }
@@ -409,11 +827,10 @@ impl PlatformAdapter for WindowsAdapter {
             let _ = CloseHandle(snapshot);
         }
 
-        // Show visible desktop applications first, then background processes alphabetically
         results.sort_by(|a, b| {
             b.has_window
                 .cmp(&a.has_window)
-                .then_with(|| a.process_name.to_ascii_lowercase().cmp(&b.process_name.to_ascii_lowercase()))
+                .then_with(|| a.display_name.to_ascii_lowercase().cmp(&b.display_name.to_ascii_lowercase()))
         });
         results
     }
@@ -425,8 +842,7 @@ impl PlatformAdapter for WindowsAdapter {
                 dwTime: 0,
             };
             if GetLastInputInfo(&mut lii).as_bool() {
-                let now = GetTickCount();
-                now.wrapping_sub(lii.dwTime) as u64
+                GetTickCount().wrapping_sub(lii.dwTime) as u64
             } else {
                 0
             }
@@ -446,8 +862,6 @@ impl PlatformAdapter for WindowsAdapter {
 
     fn inspect_point_safety(&self, x: i32, y: i32) -> SafeSpotInspection {
         let window_class = Self::window_class_at_point(x, y);
-
-        // Desktop wallpaper / empty desktop surface is always safe
         if window_class == "Progman" || window_class == "WorkerW" {
             return SafeSpotInspection {
                 x,
@@ -459,7 +873,6 @@ impl PlatformAdapter for WindowsAdapter {
             };
         }
 
-        // Inspect via Windows UI Automation (COM)
         unsafe {
             let com_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
             let should_uninit = com_hr.is_ok();
@@ -494,7 +907,6 @@ impl PlatformAdapter for WindowsAdapter {
             }
         }
 
-        // Conservative fallback: if UIA failed, only trust empty taskbar shell class
         let fallback_safe = window_class == "Shell_TrayWnd";
         SafeSpotInspection {
             x,
@@ -510,20 +922,28 @@ impl PlatformAdapter for WindowsAdapter {
         }
     }
 
-    fn find_auto_safe_point(&self) -> Option<SafeSpotInspection> {
+    fn find_auto_safe_point(&self, preferred_monitor: Option<usize>) -> Option<SafeSpotInspection> {
         let mut candidates: Vec<(i32, i32)> = Vec::new();
+        let monitors = self.list_monitors();
 
-        // 1. Prioritize empty spots along the Windows Taskbar (rarely disrupts open work windows!)
+        // If user selected a specific monitor, probe safe bottom-strip & margin coordinates on that monitor first
+        if let Some(idx) = preferred_monitor {
+            if let Some(m) = monitors.get(idx) {
+                let tb_y = m.y + m.height - 20;
+                for pct in [70, 76, 64, 80, 20] {
+                    candidates.push((m.x + (m.width * pct / 100), tb_y));
+                }
+            }
+        }
+
         if let Some(tb) = Self::taskbar_rect() {
             let width = (tb.right - tb.left).max(1);
             let mid_y = tb.top + ((tb.bottom - tb.top) / 2);
             for pct in [68, 74, 62, 78, 56, 82, 22, 16] {
-                let cx = tb.left + (width * pct / 100);
-                candidates.push((cx, mid_y));
+                candidates.push((tb.left + (width * pct / 100), mid_y));
             }
         }
 
-        // 2. Also check small offsets near the current cursor position
         if let Some(cur) = self.get_cursor_pos() {
             for (ox, oy) in [(0, 0), (16, 0), (-16, 0), (0, 16), (0, -16)] {
                 candidates.push((cur.x + ox, cur.y + oy));
@@ -540,12 +960,96 @@ impl PlatformAdapter for WindowsAdapter {
         None
     }
 
+    fn dry_run_action(
+        &self,
+        mode: &ActionMode,
+        safe_point: Option<&SafePoint>,
+        preferred_monitor: Option<usize>,
+    ) -> DryRunResult {
+        match mode {
+            ActionMode::MoveOnly => DryRunResult {
+                mode: ActionMode::MoveOnly,
+                would_click: false,
+                target_x: self.get_cursor_pos().map(|p| p.x),
+                target_y: self.get_cursor_pos().map(|p| p.y),
+                control_type: "CursorArc".to_string(),
+                window_class: "None".to_string(),
+                summary: "Dry-run: Smooth curved Bezier cursor move & return (0 clicks).".to_string(),
+            },
+            ActionMode::MicroScroll => DryRunResult {
+                mode: ActionMode::MicroScroll,
+                would_click: false,
+                target_x: self.get_cursor_pos().map(|p| p.x),
+                target_y: self.get_cursor_pos().map(|p| p.y),
+                control_type: "Wheel".to_string(),
+                window_class: "ActiveWindow".to_string(),
+                summary: "Dry-run: Subtle +1 / -1 wheel micro-scroll without moving cursor.".to_string(),
+            },
+            ActionMode::PinnedSafeSpot => {
+                if let Some(sp) = safe_point {
+                    let check = self.inspect_point_safety(sp.x, sp.y);
+                    DryRunResult {
+                        mode: ActionMode::PinnedSafeSpot,
+                        would_click: true,
+                        target_x: Some(sp.x),
+                        target_y: Some(sp.y),
+                        control_type: check.control_type,
+                        window_class: check.window_class,
+                        summary: format!(
+                            "Dry-run: Would click pinned spot ({}, {}) — {}",
+                            sp.x, sp.y, check.reason
+                        ),
+                    }
+                } else {
+                    DryRunResult {
+                        mode: ActionMode::PinnedSafeSpot,
+                        would_click: false,
+                        target_x: None,
+                        target_y: None,
+                        control_type: "Unset".to_string(),
+                        window_class: "None".to_string(),
+                        summary: "Dry-run: No pinned spot set yet — would safely fall back to move-only."
+                            .to_string(),
+                    }
+                }
+            }
+            ActionMode::AutoEmptySpace => {
+                if let Some(spot) = self.find_auto_safe_point(preferred_monitor) {
+                    DryRunResult {
+                        mode: ActionMode::AutoEmptySpace,
+                        would_click: true,
+                        target_x: Some(spot.x),
+                        target_y: Some(spot.y),
+                        control_type: spot.control_type.clone(),
+                        window_class: spot.window_class.clone(),
+                        summary: format!(
+                            "Dry-run verified: ({}, {}) on {} ({}) — safe to click.",
+                            spot.x, spot.y, spot.control_type, spot.window_class
+                        ),
+                    }
+                } else {
+                    DryRunResult {
+                        mode: ActionMode::AutoEmptySpace,
+                        would_click: false,
+                        target_x: None,
+                        target_y: None,
+                        control_type: "FallbackMoveOnly".to_string(),
+                        window_class: "None".to_string(),
+                        summary: "Dry-run: No empty space verified right now — would fall back to move-only."
+                            .to_string(),
+                    }
+                }
+            }
+        }
+    }
+
     fn perform_safe_action(
         &self,
         mode: &ActionMode,
         safe_point: Option<&SafePoint>,
         click_count: u8,
         return_cursor: bool,
+        preferred_monitor: Option<usize>,
     ) -> ActionOutcome {
         let Some(origin) = self.get_cursor_pos() else {
             return ActionOutcome {
@@ -560,6 +1064,19 @@ impl PlatformAdapter for WindowsAdapter {
         let clicks = click_count.clamp(1, 5);
 
         match mode {
+            ActionMode::MicroScroll => {
+                // Subtle +1 then -1 micro-notch (keeps scroll position unchanged while resetting OS idle)
+                Self::send_micro_scroll(20);
+                thread::sleep(Duration::from_millis(rng.gen_range(90..=140)));
+                Self::send_micro_scroll(-20);
+                ActionOutcome {
+                    performed: true,
+                    yielded_to_user: false,
+                    clicks_sent: 0,
+                    summary: "Safe micro-scroll pulse (+1 / -1) — position unchanged.".to_string(),
+                }
+            }
+
             ActionMode::MoveOnly => {
                 let offset_x = rng.gen_range(28..=65) * if rng.gen_bool(0.5) { 1 } else { -1 };
                 let offset_y = rng.gen_range(18..=45) * if rng.gen_bool(0.5) { 1 } else { -1 };
@@ -600,12 +1117,12 @@ impl PlatformAdapter for WindowsAdapter {
 
             ActionMode::PinnedSafeSpot => {
                 let Some(sp) = safe_point else {
-                    // Graceful fallback to move-only if user hasn't pinned a spot yet
                     return self.perform_safe_action(
                         &ActionMode::MoveOnly,
                         None,
                         clicks,
                         return_cursor,
+                        preferred_monitor,
                     );
                 };
 
@@ -668,7 +1185,7 @@ impl PlatformAdapter for WindowsAdapter {
             }
 
             ActionMode::AutoEmptySpace => {
-                if let Some(spot) = self.find_auto_safe_point() {
+                if let Some(spot) = self.find_auto_safe_point(preferred_monitor) {
                     let target = CursorPos {
                         x: spot.x,
                         y: spot.y,
@@ -726,12 +1243,12 @@ impl PlatformAdapter for WindowsAdapter {
                         ),
                     }
                 } else {
-                    // Safety first: never click if no verified non-interactive space was found!
                     let mut fallback = self.perform_safe_action(
                         &ActionMode::MoveOnly,
                         None,
                         clicks,
                         return_cursor,
+                        preferred_monitor,
                     );
                     fallback.summary = format!(
                         "No empty click zone verified; fell back cleanly -> {}",
@@ -741,5 +1258,28 @@ impl PlatformAdapter for WindowsAdapter {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_real_process_list_extracts_icons_and_monitors() {
+        let adapter = WindowsAdapter::new();
+        let monitors = adapter.list_monitors();
+        assert!(!monitors.is_empty(), "Expected at least 1 Windows display");
+
+        let procs = adapter.list_running_processes(true);
+        assert!(!procs.is_empty(), "Expected running Windows processes");
+        let with_icons = procs.iter().filter(|p| p.icon_data_url.is_some()).count();
+        assert!(
+            with_icons > 0,
+            "Expected at least one extracted native Windows app icon"
+        );
+
+        let dry = adapter.dry_run_action(&ActionMode::AutoEmptySpace, None, Some(0));
+        assert!(!dry.summary.is_empty());
     }
 }

@@ -1,6 +1,8 @@
-use crate::config::{normalize_process_name, AppConfig, EffectiveProfile, TriggerApp};
+use crate::config::{
+    normalize_process_name, ActionMode, AppConfig, EffectiveProfile, ScheduleStatus, TriggerApp,
+};
 use crate::platform::{create_platform_adapter, RunningProcess};
-use crate::state::{AppState, EnginePhase};
+use crate::state::{ActiveTriggerInfo, AppState, EnginePhase};
 use chrono::{Datelike, Local, Timelike};
 use rand::Rng;
 use std::collections::HashSet;
@@ -8,33 +10,46 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-/// Returns all enabled trigger apps currently running.
+/// Returns all enabled trigger apps currently matching running/frontmost rules.
 pub fn find_active_trigger_apps<'a>(
     config: &'a AppConfig,
     processes: &[RunningProcess],
+    foreground_process: Option<&str>,
 ) -> Vec<&'a TriggerApp> {
     let running_norm: HashSet<String> = processes
         .iter()
         .map(|p| normalize_process_name(&p.process_name))
         .collect();
+    let fg_norm = foreground_process.map(normalize_process_name);
 
     config
         .trigger_apps
         .iter()
-        .filter(|t| t.enabled && running_norm.contains(&normalize_process_name(&t.process_name)))
+        .filter(|t| {
+            if !t.enabled {
+                return false;
+            }
+            let target = normalize_process_name(&t.process_name);
+            if !running_norm.contains(&target) {
+                return false;
+            }
+            if t.only_when_frontmost {
+                fg_norm.as_deref() == Some(target.as_str())
+            } else {
+                true
+            }
+        })
         .collect()
 }
 
-/// Resolve the active profile across all running trigger apps.
-/// When multiple trigger apps are open simultaneously, chooses the strictest (shortest) pre-idle target
-/// so none of the active trackers time out.
+/// Resolve the active profile across all running trigger apps (strictest/shortest timeout wins).
 pub fn resolve_effective_profile(
     config: &AppConfig,
     active_apps: &[&TriggerApp],
 ) -> EffectiveProfile {
     let mut best = config.global_effective_profile();
     let mut best_target = best.compute_next_trigger_secs(0, 0);
-    let mut matched_custom = false;
+    let mut matched = false;
 
     for app in active_apps {
         let candidate = match &app.profile {
@@ -54,21 +69,19 @@ pub fn resolve_effective_profile(
         };
 
         let candidate_target = candidate.compute_next_trigger_secs(0, 0);
-        if !matched_custom || candidate_target < best_target {
+        if !matched || candidate_target < best_target {
             best = candidate;
             best_target = candidate_target;
-            matched_custom = true;
+            matched = true;
         }
     }
 
     best
 }
 
-/// Spawn the dedicated native OS monitoring thread.
-/// Running on a real OS thread ensures Windows/WebView2 background throttling NEVER affects timers.
 pub fn spawn_engine_thread<F>(app_handle: AppHandle, state: AppState, on_phase_change: F)
 where
-    F: Fn(&AppHandle, EnginePhase) + Send + 'static,
+    F: Fn(&AppHandle, EnginePhase, bool) + Send + 'static,
 {
     let _ = thread::Builder::new()
         .name("cortado-engine".to_string())
@@ -89,31 +102,56 @@ where
 
             let mut rng = rand::thread_rng();
             let mut last_proc_scan = Instant::now() - Duration::from_secs(10);
+            let mut last_env_scan = Instant::now() - Duration::from_secs(10);
             let mut cached_processes: Vec<RunningProcess> = Vec::new();
+            let mut cached_meeting = false;
+            let mut cached_power = adapter.get_power_status();
             let mut prev_phase = EnginePhase::Dormant;
+            let mut prev_mono = false;
             let mut keep_awake_applied = false;
             let mut keep_awake_display_applied = false;
 
             let mut last_synthetic_action: Option<Instant> = None;
             let mut auto_session_started_at: Option<Instant> = None;
             let mut prev_idle_secs: u64 = 0;
+            let mut armed_seconds_accum: u32 = 0;
+            let mut pre_cap_logged = false;
 
             while !state.is_shutting_down() {
                 if last_proc_scan.elapsed() >= Duration::from_secs(2) {
-                    cached_processes = adapter.list_running_processes();
+                    cached_processes = adapter.list_running_processes(false);
                     last_proc_scan = Instant::now();
                 }
 
-                let (config, manual_paused, current_target) = {
-                    let guard = state.inner.lock().unwrap();
+                if last_env_scan.elapsed() >= Duration::from_secs(5) {
+                    cached_power = adapter.get_power_status();
+                    cached_meeting = adapter.is_meeting_media_active();
+                    last_env_scan = Instant::now();
+                }
+
+                let (config, manual_paused, current_target, presentation_rem) = {
+                    let mut guard = state.inner.lock().unwrap();
+                    let rem = guard.presentation_remaining_secs();
+                    if rem == 0 && guard.presentation_until.is_some() {
+                        guard.presentation_until = None;
+                        guard.push_log("info", "Quick presentation keep-awake timer completed.");
+                    }
                     (
                         guard.config.clone(),
                         guard.manual_paused,
                         guard.next_action_at_secs,
+                        rem,
                     )
                 };
 
-                let active_apps = find_active_trigger_apps(&config, &cached_processes);
+                let fg_proc = if config.trigger_apps.iter().any(|a| a.only_when_frontmost) {
+                    adapter.get_foreground_process_name()
+                } else {
+                    None
+                };
+
+                let active_apps =
+                    find_active_trigger_apps(&config, &cached_processes, fg_proc.as_deref());
                 let active_trigger_names: Vec<String> = active_apps
                     .iter()
                     .map(|t| {
@@ -124,11 +162,23 @@ where
                         }
                     })
                     .collect();
+                let active_trigger_items: Vec<ActiveTriggerInfo> = active_apps
+                    .iter()
+                    .map(|t| ActiveTriggerInfo {
+                        name: if t.name.is_empty() {
+                            t.process_name.clone()
+                        } else {
+                            t.name.clone()
+                        },
+                        process_name: t.process_name.clone(),
+                        icon_data_url: t.icon_data_url.clone(),
+                    })
+                    .collect();
 
                 let effective = resolve_effective_profile(&config, &active_apps);
 
                 let now_local = Local::now();
-                let in_work_hours = config.work_schedule.is_within(
+                let schedule_status = config.work_schedule.evaluate(
                     now_local.weekday(),
                     now_local.hour() as u8,
                     now_local.minute() as u8,
@@ -136,6 +186,12 @@ where
 
                 let idle_secs = adapter.get_idle_duration_ms() / 1000;
                 let locked = config.pause_on_lock_screen && adapter.is_session_locked();
+                let low_battery = config.pause_on_low_battery
+                    && cached_power.on_battery
+                    && cached_power
+                        .battery_percent
+                        .map(|p| p <= config.low_battery_threshold_pct)
+                        .unwrap_or(false);
                 let manual_nudge_requested = state.take_manual_nudge();
 
                 // Detect real physical user activity
@@ -152,6 +208,7 @@ where
                         );
                     }
                     auto_session_started_at = None;
+                    pre_cap_logged = false;
                 }
                 prev_idle_secs = idle_secs;
 
@@ -162,11 +219,42 @@ where
                 let session_limit_hit = config.max_auto_session_mins > 0
                     && auto_session_elapsed_mins >= config.max_auto_session_mins;
 
-                let new_phase = if manual_paused {
+                let pre_cap_warning_mins = if config.max_auto_session_mins > 5
+                    && auto_session_started_at.is_some()
+                    && !session_limit_hit
+                {
+                    let rem = config
+                        .max_auto_session_mins
+                        .saturating_sub(auto_session_elapsed_mins);
+                    if rem <= 5 {
+                        if !pre_cap_logged {
+                            let mut guard = state.inner.lock().unwrap();
+                            guard.push_log(
+                                "warn",
+                                format!("Approaching anti-forget cap ({rem}m left without real input)."),
+                            );
+                            pre_cap_logged = true;
+                        }
+                        Some(rem)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                let new_phase = if presentation_rem > 0 {
+                    EnginePhase::PresentationOverride
+                } else if manual_paused {
                     EnginePhase::Paused
-                } else if !in_work_hours {
+                } else if low_battery {
+                    EnginePhase::LowBattery
+                } else if schedule_status == ScheduleStatus::OutsideWorkHours {
                     auto_session_started_at = None;
                     EnginePhase::OutsideWorkHours
+                } else if schedule_status == ScheduleStatus::InBreak {
+                    auto_session_started_at = None;
+                    EnginePhase::InBreak
                 } else if active_trigger_names.is_empty() {
                     auto_session_started_at = None;
                     EnginePhase::Dormant
@@ -178,10 +266,23 @@ where
                     EnginePhase::Armed
                 };
 
-                // Manage Windows SetThreadExecutionState cleanly on transitions
-                let want_keep_awake =
-                    new_phase == EnginePhase::Armed && config.keep_system_awake_when_armed;
-                let want_display = want_keep_awake && config.keep_display_awake_when_armed;
+                if new_phase == EnginePhase::Armed || new_phase == EnginePhase::PresentationOverride
+                {
+                    armed_seconds_accum += 1;
+                    if armed_seconds_accum >= 60 {
+                        armed_seconds_accum = 0;
+                        let mut guard = state.inner.lock().unwrap();
+                        guard.stats.record_armed_minute();
+                    }
+                }
+
+                // Manage Windows SetThreadExecutionState cleanly
+                let want_keep_awake = new_phase == EnginePhase::PresentationOverride
+                    || (new_phase == EnginePhase::Armed && config.keep_system_awake_when_armed);
+                let want_display = new_phase == EnginePhase::PresentationOverride
+                    || (want_keep_awake
+                        && (config.keep_display_awake_when_armed
+                            || (config.meeting_mode_guard && cached_meeting)));
 
                 if want_keep_awake != keep_awake_applied
                     || want_display != keep_awake_display_applied
@@ -191,8 +292,8 @@ where
                     keep_awake_display_applied = want_display && ok;
                 }
 
-                if new_phase != prev_phase {
-                    {
+                if new_phase != prev_phase || config.monochrome_tray_icon != prev_mono {
+                    if new_phase != prev_phase {
                         let mut guard = state.inner.lock().unwrap();
                         let msg = match new_phase {
                             EnginePhase::Dormant => {
@@ -208,6 +309,13 @@ where
                             EnginePhase::OutsideWorkHours => {
                                 "Outside configured work hours — standing by quietly.".to_string()
                             }
+                            EnginePhase::InBreak => {
+                                "Scheduled break active — paused automatically.".to_string()
+                            }
+                            EnginePhase::LowBattery => format!(
+                                "Battery low ({}%) — paused to save power.",
+                                cached_power.battery_percent.unwrap_or(0)
+                            ),
                             EnginePhase::Locked => {
                                 "Screen locked — paused safely until unlocked.".to_string()
                             }
@@ -215,15 +323,19 @@ where
                                 "Safety cap reached ({}m without real input) — auto-paused.",
                                 config.max_auto_session_mins
                             ),
+                            EnginePhase::PresentationOverride => {
+                                "Presentation Keep-Awake active — display & system kept awake."
+                                    .to_string()
+                            }
                             EnginePhase::Acting => "Performing safe activity pulse.".to_string(),
                         };
                         guard.push_log("info", msg);
                     }
-                    on_phase_change(&app_handle, new_phase);
+                    on_phase_change(&app_handle, new_phase, config.monochrome_tray_icon);
                     prev_phase = new_phase;
+                    prev_mono = config.monochrome_tray_icon;
                 }
 
-                // Clamp current target into effective profile bounds before checking trigger
                 let max_possible = effective.compute_next_trigger_secs(config.random_jitter_secs, 0);
                 let min_possible = effective.compute_next_trigger_secs(
                     config.random_jitter_secs,
@@ -245,12 +357,29 @@ where
                     }
                     let _ = app_handle.emit("engine-state", state.inner.lock().unwrap().snapshot());
 
-                    let outcome = adapter.perform_safe_action(
-                        &effective.action_mode,
+                    // Tier 2 #18: If webcam/mic meeting is active, downgrade clicks to gentle MoveOnly
+                    let action_mode_to_run =
+                        if config.meeting_mode_guard && cached_meeting && !manual_nudge_requested {
+                            ActionMode::MoveOnly
+                        } else {
+                            effective.action_mode.clone()
+                        };
+
+                    let mut outcome = adapter.perform_safe_action(
+                        &action_mode_to_run,
                         config.safe_point.as_ref(),
                         effective.click_count,
                         effective.return_cursor,
+                        config.preferred_monitor_index,
                     );
+
+                    if config.meeting_mode_guard
+                        && cached_meeting
+                        && !manual_nudge_requested
+                        && effective.action_mode != ActionMode::MoveOnly
+                    {
+                        outcome.summary = format!("Meeting Guard (no clicks): {}", outcome.summary);
+                    }
 
                     last_synthetic_action = Some(Instant::now());
                     if outcome.performed && !manual_nudge_requested {
@@ -258,6 +387,7 @@ where
                     }
                     if outcome.yielded_to_user {
                         auto_session_started_at = None;
+                        pre_cap_logged = false;
                     }
 
                     let jitter = if config.random_jitter_secs > 0 {
@@ -270,7 +400,7 @@ where
 
                     let mut guard = state.inner.lock().unwrap();
                     if outcome.performed {
-                        guard.nudges_today = guard.nudges_today.saturating_add(1);
+                        guard.stats.record_nudge();
                     }
                     guard.last_action_summary = Some(outcome.summary.clone());
                     guard.next_action_at_secs = next_target;
@@ -289,11 +419,16 @@ where
                     let mut guard = state.inner.lock().unwrap();
                     guard.phase = new_phase;
                     guard.active_triggers = active_trigger_names;
+                    guard.active_trigger_items = active_trigger_items;
                     guard.active_profile_label = effective.profile_label.clone();
                     guard.active_threshold_secs = effective.idle_threshold_secs;
                     guard.idle_secs = idle_secs;
                     guard.os_keep_awake_active = keep_awake_applied;
                     guard.auto_session_elapsed_mins = auto_session_elapsed_mins;
+                    guard.pre_cap_warning_mins = pre_cap_warning_mins;
+                    guard.meeting_detected = cached_meeting;
+                    guard.battery_percent = cached_power.battery_percent;
+                    guard.on_battery = cached_power.on_battery;
                     if guard.next_action_at_secs > max_possible
                         || guard.next_action_at_secs < min_possible
                     {
@@ -315,10 +450,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ActionMode, AppProfile};
+    use crate::config::AppProfile;
 
     #[test]
-    fn active_triggers_and_strictest_profile_win() {
+    fn active_triggers_respect_frontmost_and_strictest_profile() {
         let cfg = AppConfig {
             idle_threshold_secs: 600,
             pre_trigger_buffer_secs: 45,
@@ -328,27 +463,24 @@ mod tests {
                     name: "Hubstaff".into(),
                     process_name: "HubstaffClient.exe".into(),
                     enabled: true,
+                    only_when_frontmost: false,
+                    icon_data_url: None,
                     profile: Some(AppProfile {
                         use_custom: true,
                         idle_threshold_secs: 300,
                         pre_trigger_buffer_secs: 30,
-                        action_mode: ActionMode::MoveOnly,
+                        action_mode: ActionMode::MicroScroll,
                         click_count: 1,
                         return_cursor: true,
                     }),
                 },
                 TriggerApp {
                     id: "2".into(),
-                    name: "Teams".into(),
-                    process_name: "ms-teams.exe".into(),
+                    name: "FrontmostOnlyApp".into(),
+                    process_name: "code.exe".into(),
                     enabled: true,
-                    profile: None,
-                },
-                TriggerApp {
-                    id: "3".into(),
-                    name: "DisabledApp".into(),
-                    process_name: "notepad.exe".into(),
-                    enabled: false,
+                    only_when_frontmost: true,
+                    icon_data_url: None,
                     profile: None,
                 },
             ],
@@ -359,29 +491,32 @@ mod tests {
             RunningProcess {
                 process_name: "hubstaffclient.EXE".into(),
                 display_name: "Hubstaff".into(),
+                exe_path: None,
+                icon_data_url: None,
                 has_window: true,
                 pid: 100,
             },
             RunningProcess {
-                process_name: "ms-teams.exe".into(),
-                display_name: "Teams".into(),
+                process_name: "code.exe".into(),
+                display_name: "VS Code".into(),
+                exe_path: None,
+                icon_data_url: None,
                 has_window: true,
                 pid: 150,
             },
-            RunningProcess {
-                process_name: "notepad.exe".into(),
-                display_name: "Notepad".into(),
-                has_window: true,
-                pid: 200,
-            },
         ];
 
-        let active = find_active_trigger_apps(&cfg, &procs);
-        assert_eq!(active.len(), 2);
+        // When another window is foreground, FrontmostOnlyApp does NOT arm
+        let active_bg = find_active_trigger_apps(&cfg, &procs, Some("chrome.exe"));
+        assert_eq!(active_bg.len(), 1);
+        assert_eq!(active_bg[0].name, "Hubstaff");
 
-        let effective = resolve_effective_profile(&cfg, &active);
-        assert_eq!(effective.profile_label, "Hubstaff");
-        assert_eq!(effective.idle_threshold_secs, 300);
-        assert_eq!(effective.action_mode, ActionMode::MoveOnly);
+        // When code.exe is foreground, both arm and Hubstaff's stricter 5m profile still wins
+        let active_fg = find_active_trigger_apps(&cfg, &procs, Some("Code.exe"));
+        assert_eq!(active_fg.len(), 2);
+        let eff = resolve_effective_profile(&cfg, &active_fg);
+        assert_eq!(eff.profile_label, "Hubstaff");
+        assert_eq!(eff.idle_threshold_secs, 300);
+        assert_eq!(eff.action_mode, ActionMode::MicroScroll);
     }
 }

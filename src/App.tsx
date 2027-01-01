@@ -21,7 +21,9 @@ import { getCopy } from "./i18n";
 import type {
   AppConfig,
   AppProfile,
+  DryRunResult,
   EngineSnapshot,
+  MonitorInfo,
   RunningProcess,
   SafeSpotInspection,
   WorkSchedule,
@@ -51,14 +53,21 @@ const DEFAULT_CONFIG: AppConfig = {
     start_minute: 0,
     end_hour: 17,
     end_minute: 0,
+    breaks: [],
   },
   language: "ar",
   theme: "dark",
+  pause_on_low_battery: true,
+  low_battery_threshold_pct: 20,
+  meeting_mode_guard: true,
+  preferred_monitor_index: null,
+  monochrome_tray_icon: false,
 };
 
 const DEFAULT_SNAPSHOT: EngineSnapshot = {
   phase: "dormant",
   active_triggers: [],
+  active_trigger_items: [],
   active_profile_label: "Global",
   active_threshold_secs: 600,
   idle_secs: 0,
@@ -68,16 +77,28 @@ const DEFAULT_SNAPSHOT: EngineSnapshot = {
   os_keep_awake_active: false,
   os_eco_qos_disabled: false,
   auto_session_elapsed_mins: 0,
+  pre_cap_warning_mins: null,
+  presentation_remaining_secs: 0,
+  meeting_detected: false,
+  battery_percent: null,
+  on_battery: false,
   nudges_today: 0,
+  weekly_stats: [],
   last_action_summary: null,
   activity_log: [],
 };
+
+function isTauriEnv(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
 
 export default function App() {
   const [tab, setTab] = useState<NavTab>("overview");
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
   const [snapshot, setSnapshot] = useState<EngineSnapshot>(DEFAULT_SNAPSHOT);
   const [runningProcesses, setRunningProcesses] = useState<RunningProcess[]>([]);
+  const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  const [dryRun, setDryRun] = useState<DryRunResult | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const lang = config.language ?? "ar";
@@ -95,22 +116,25 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!isTauriEnv()) return;
     let unlisten: (() => void) | undefined;
 
     (async () => {
       try {
-        const [loadedCfg, loadedSnap] = await Promise.all([
+        const [loadedCfg, loadedSnap, loadedMonitors] = await Promise.all([
           invoke<AppConfig>("get_config"),
           invoke<EngineSnapshot>("get_engine_snapshot"),
+          invoke<MonitorInfo[]>("list_monitors"),
         ]);
         setConfig(loadedCfg);
         setSnapshot(loadedSnap);
+        setMonitors(loadedMonitors);
 
         unlisten = await listen<EngineSnapshot>("engine-state", (event) => {
           setSnapshot(event.payload);
         });
       } catch (err) {
-        console.error("Failed to connect to Tauri backend:", err);
+        console.error("Tauri backend init error:", err);
       }
     })();
 
@@ -122,6 +146,10 @@ export default function App() {
   const persistConfig = useCallback(
     async (next: AppConfig, toastMsg?: string) => {
       setConfig(next);
+      if (!isTauriEnv()) {
+        if (toastMsg) showToast(toastMsg);
+        return;
+      }
       try {
         const saved = await invoke<AppConfig>("save_config", { config: next });
         setConfig(saved);
@@ -137,16 +165,22 @@ export default function App() {
     void persistConfig({ ...config, ...patch });
   };
 
-  const handleRefreshProcesses = async () => {
+  const handleRefreshProcesses = useCallback(async () => {
+    if (!isTauriEnv()) return;
     try {
       const procs = await invoke<RunningProcess[]>("list_running_processes");
       setRunningProcesses(procs);
     } catch (err) {
       console.error("Failed to list processes:", err);
     }
-  };
+  }, []);
 
-  const handleAddTrigger = (name: string, processName: string) => {
+  const handleAddTrigger = (
+    name: string,
+    processName: string,
+    iconDataUrl?: string | null,
+    presetProfile?: AppProfile | null,
+  ) => {
     const norm = processName.toLowerCase().replace(/\.exe$/, "");
     const duplicate = config.trigger_apps.some(
       (item) => item.process_name.toLowerCase().replace(/\.exe$/, "") === norm,
@@ -162,39 +196,52 @@ export default function App() {
           name,
           process_name: processName,
           enabled: true,
-          profile: null,
+          only_when_frontmost: false,
+          icon_data_url: iconDataUrl ?? null,
+          profile: presetProfile ?? null,
         },
       ],
     };
-    void persistConfig(next, `${t.toasts.addedTrigger}: ${name}`);
+    void persistConfig(next, `${t.toasts.added}: ${name}`);
   };
 
   const handleToggleTrigger = (id: string) => {
-    const next: AppConfig = {
+    void persistConfig({
       ...config,
       trigger_apps: config.trigger_apps.map((item) =>
         item.id === id ? { ...item, enabled: !item.enabled } : item,
       ),
-    };
-    void persistConfig(next);
+    });
+  };
+
+  const handleToggleFrontmost = (id: string) => {
+    void persistConfig({
+      ...config,
+      trigger_apps: config.trigger_apps.map((item) =>
+        item.id === id
+          ? { ...item, only_when_frontmost: !item.only_when_frontmost }
+          : item,
+      ),
+    });
   };
 
   const handleRemoveTrigger = (id: string) => {
-    const next: AppConfig = {
-      ...config,
-      trigger_apps: config.trigger_apps.filter((item) => item.id !== id),
-    };
-    void persistConfig(next, t.toasts.removedTrigger);
+    void persistConfig(
+      {
+        ...config,
+        trigger_apps: config.trigger_apps.filter((item) => item.id !== id),
+      },
+      t.toasts.removed,
+    );
   };
 
   const handleUpdateProfile = (id: string, profile: AppProfile) => {
-    const next: AppConfig = {
+    void persistConfig({
       ...config,
       trigger_apps: config.trigger_apps.map((item) =>
         item.id === id ? { ...item, profile } : item,
       ),
-    };
-    void persistConfig(next);
+    });
   };
 
   const handleUpdateSchedule = (work_schedule: WorkSchedule) => {
@@ -202,21 +249,68 @@ export default function App() {
   };
 
   const handleTogglePause = async () => {
+    if (!isTauriEnv()) {
+      setSnapshot((s) => ({
+        ...s,
+        manual_paused: !s.manual_paused,
+        phase: !s.manual_paused ? "paused" : "dormant",
+      }));
+      return;
+    }
     const nextSnap = await invoke<EngineSnapshot>("toggle_pause");
     setSnapshot(nextSnap);
   };
 
   const handleTestNudge = async () => {
-    await invoke("trigger_test_nudge");
+    if (isTauriEnv()) {
+      await invoke("trigger_test_nudge");
+    }
     showToast(t.toasts.testing);
   };
 
+  const handleDryRun = async () => {
+    if (!isTauriEnv()) {
+      setDryRun({
+        mode: config.action_mode,
+        would_click: config.action_mode !== "move_only",
+        target_x: 1320,
+        target_y: 1060,
+        control_type: "Pane",
+        window_class: "Shell_TrayWnd",
+        summary: "Dry-run verified: (1320, 1060) on Pane (Shell_TrayWnd) — safe to click.",
+      });
+      return;
+    }
+    const result = await invoke<DryRunResult>("dry_run_safe_action", {
+      mode: config.action_mode,
+    });
+    setDryRun(result);
+  };
+
+  const handleSetPresentation = async (minutes: number) => {
+    if (!isTauriEnv()) {
+      setSnapshot((s) => ({
+        ...s,
+        presentation_remaining_secs: minutes * 60,
+        phase: minutes > 0 ? "presentation_override" : "dormant",
+      }));
+      return;
+    }
+    const nextSnap = await invoke<EngineSnapshot>("set_presentation_timer", { minutes });
+    setSnapshot(nextSnap);
+  };
+
   const handleClearLog = async () => {
+    if (!isTauriEnv()) {
+      setSnapshot((s) => ({ ...s, activity_log: [] }));
+      return;
+    }
     const nextSnap = await invoke<EngineSnapshot>("clear_activity_log");
     setSnapshot(nextSnap);
   };
 
   const handleCaptureSafeSpot = async (): Promise<SafeSpotInspection | null> => {
+    if (!isTauriEnv()) return null;
     try {
       const inspected = await invoke<SafeSpotInspection>("capture_safe_spot_delayed", {
         delaySecs: 3,
@@ -225,15 +319,12 @@ export default function App() {
         spot: {
           x: inspected.x,
           y: inspected.y,
-          label: inspected.control_type || inspected.window_class || "Custom Spot",
+          label: inspected.control_type || inspected.window_class || "Custom",
+          monitor_index: config.preferred_monitor_index,
         },
       });
       setConfig(updated);
-      showToast(
-        inspected.is_safe
-          ? `${t.toasts.spotSafe} (${inspected.x}, ${inspected.y})`
-          : `${t.toasts.spotWarn} (${inspected.x}, ${inspected.y})`,
-      );
+      showToast(`${t.toasts.spotSaved} (${inspected.x}, ${inspected.y})`);
       return inspected;
     } catch (err) {
       console.error("Failed to capture safe spot:", err);
@@ -241,122 +332,151 @@ export default function App() {
     }
   };
 
-  const phaseDotColor =
-    snapshot.phase === "armed"
-      ? "var(--emerald)"
+  const handleExportJson = async () => {
+    try {
+      const json = isTauriEnv()
+        ? await invoke<string>("export_config_json")
+        : JSON.stringify(config, null, 2);
+      await navigator.clipboard.writeText(json);
+      showToast(t.toasts.exported);
+    } catch {
+      showToast(t.toasts.exported);
+    }
+  };
+
+  const handleImportJson = async (raw: string): Promise<boolean> => {
+    try {
+      if (isTauriEnv()) {
+        const imported = await invoke<AppConfig>("import_config_json", { raw });
+        setConfig(imported);
+      } else {
+        const parsed = JSON.parse(raw) as AppConfig;
+        setConfig({ ...DEFAULT_CONFIG, ...parsed });
+      }
+      showToast(t.toasts.imported);
+      return true;
+    } catch {
+      showToast(t.toasts.importErr);
+      return false;
+    }
+  };
+
+  const statusColor =
+    snapshot.phase === "armed" || snapshot.phase === "presentation_override"
+      ? "var(--green)"
       : snapshot.phase === "acting"
-        ? "var(--sky)"
+        ? "var(--blue)"
         : snapshot.phase === "dormant"
           ? "var(--text-muted)"
           : "var(--amber)";
 
   return (
-    <div className="workspace">
+    <div className="shell">
       <aside className="sidebar">
         <div>
-          <div className="brand-block">
-            <div className="brand-icon">
-              <Coffee size={20} strokeWidth={2.3} />
+          <div className="brand-row">
+            <div className="brand-left">
+              <span className="brand-dot-logo">
+                <Coffee size={13} strokeWidth={2.4} />
+              </span>
+              <span className="brand-title">Cortado</span>
             </div>
-            <div>
-              <div className="brand-name">Cortado</div>
-              <div className="brand-sub">{t.brandTagline}</div>
-            </div>
+            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>v0.2</span>
           </div>
 
-          <div className="sidebar-status-chip">
-            <span
-              className={`dot ${snapshot.phase === "armed" || snapshot.phase === "acting" ? "pulse" : ""}`}
-              style={{ color: phaseDotColor }}
-            />
-            <span>{t.phases[snapshot.phase].label}</span>
-          </div>
-
-          <nav className="nav-list">
+          <nav className="nav-stack">
             <button
-              className={`nav-btn ${tab === "overview" ? "active" : ""}`}
+              className={`nav-item ${tab === "overview" ? "active" : ""}`}
               onClick={() => setTab("overview")}
             >
-              <span className="nav-btn-left">
-                <Activity size={16} />
+              <span className="nav-item-left">
+                <Activity size={14} />
                 {t.nav.overview}
               </span>
             </button>
 
             <button
-              className={`nav-btn ${tab === "triggers" ? "active" : ""}`}
+              className={`nav-item ${tab === "triggers" ? "active" : ""}`}
               onClick={() => setTab("triggers")}
             >
-              <span className="nav-btn-left">
-                <AppWindow size={16} />
+              <span className="nav-item-left">
+                <AppWindow size={14} />
                 {t.nav.triggers}
               </span>
-              <span className="nav-badge tabular">{config.trigger_apps.length}</span>
+              <span className="nav-count tabular">{config.trigger_apps.length}</span>
             </button>
 
             <button
-              className={`nav-btn ${tab === "schedule" ? "active" : ""}`}
+              className={`nav-item ${tab === "schedule" ? "active" : ""}`}
               onClick={() => setTab("schedule")}
             >
-              <span className="nav-btn-left">
-                <CalendarClock size={16} />
+              <span className="nav-item-left">
+                <CalendarClock size={14} />
                 {t.nav.schedule}
               </span>
-              {config.work_schedule.enabled && <span className="nav-badge">ON</span>}
+              {config.work_schedule.enabled && <span className="nav-count">ON</span>}
             </button>
 
             <button
-              className={`nav-btn ${tab === "safety" ? "active" : ""}`}
+              className={`nav-item ${tab === "safety" ? "active" : ""}`}
               onClick={() => setTab("safety")}
             >
-              <span className="nav-btn-left">
-                <Sliders size={16} />
+              <span className="nav-item-left">
+                <Sliders size={14} />
                 {t.nav.safety}
               </span>
             </button>
 
             <button
-              className={`nav-btn ${tab === "logs" ? "active" : ""}`}
+              className={`nav-item ${tab === "logs" ? "active" : ""}`}
               onClick={() => setTab("logs")}
             >
-              <span className="nav-btn-left">
-                <ScrollText size={16} />
+              <span className="nav-item-left">
+                <ScrollText size={14} />
                 {t.nav.logs}
               </span>
-              <span className="nav-badge tabular">{snapshot.activity_log.length}</span>
+              <span className="nav-count tabular">{snapshot.activity_log.length}</span>
             </button>
           </nav>
         </div>
 
-        <div className="sidebar-footer">
-          <div className="pref-row">
+        <div className="sidebar-bottom">
+          <div className="mini-status">
+            <span className="dot" style={{ color: statusColor }} />
+            <span>{t.phases[snapshot.phase].label}</span>
+          </div>
+
+          <div className="footer-tools">
             <button
-              className="seg-btn"
+              className="tool-btn"
               onClick={() => handlePatchConfig({ language: lang === "ar" ? "en" : "ar" })}
             >
-              <Globe size={13} />
+              <Globe size={12} />
               {lang === "ar" ? "EN" : "عربي"}
             </button>
             <button
-              className="seg-btn"
+              className="tool-btn"
               onClick={() =>
                 handlePatchConfig({ theme: config.theme === "dark" ? "light" : "dark" })
               }
             >
-              {config.theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
-              {config.theme === "dark" ? t.actions.lightTheme : t.actions.darkTheme}
+              {config.theme === "dark" ? <Sun size={12} /> : <Moon size={12} />}
+              {config.theme === "dark" ? "Light" : "Dark"}
             </button>
           </div>
         </div>
       </aside>
 
-      <main className="main-pane">
+      <main className="content">
         {tab === "overview" && (
           <StatusHero
             snapshot={snapshot}
             language={lang}
+            dryRun={dryRun}
             onTogglePause={handleTogglePause}
             onTestNudge={handleTestNudge}
+            onDryRun={handleDryRun}
+            onSetPresentation={handleSetPresentation}
           />
         )}
 
@@ -369,6 +489,7 @@ export default function App() {
             onRefreshProcesses={handleRefreshProcesses}
             onAddTrigger={handleAddTrigger}
             onToggleTrigger={handleToggleTrigger}
+            onToggleFrontmost={handleToggleFrontmost}
             onRemoveTrigger={handleRemoveTrigger}
             onUpdateProfile={handleUpdateProfile}
           />
@@ -386,8 +507,11 @@ export default function App() {
           <SafeActionCard
             config={config}
             language={lang}
+            monitors={monitors}
             onChange={handlePatchConfig}
             onCaptureSafeSpot={handleCaptureSafeSpot}
+            onExportJson={handleExportJson}
+            onImportJson={handleImportJson}
           />
         )}
 
@@ -400,7 +524,7 @@ export default function App() {
         )}
       </main>
 
-      {toast && <div className="save-toast">{toast}</div>}
+      {toast && <div className="toast">{toast}</div>}
     </div>
   );
 }

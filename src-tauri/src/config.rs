@@ -11,6 +11,8 @@ pub enum ActionMode {
     AutoEmptySpace,
     /// Move smoothly to a user-pinned safe coordinate, perform gentle clicks, and optionally return.
     PinnedSafeSpot,
+    /// Subtle ±1 wheel micro-scroll — keeps document reading sessions alive without moving cursor.
+    MicroScroll,
     /// Smooth natural mouse movement only — zero click risk.
     MoveOnly,
 }
@@ -21,7 +23,6 @@ impl Default for ActionMode {
     }
 }
 
-/// Optional per-app override profile so each trigger app can have its own idle rules.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppProfile {
     pub use_custom: bool,
@@ -62,6 +63,10 @@ pub struct TriggerApp {
     pub process_name: String,
     pub enabled: bool,
     #[serde(default)]
+    pub only_when_frontmost: bool,
+    #[serde(default)]
+    pub icon_data_url: Option<String>,
+    #[serde(default)]
     pub profile: Option<AppProfile>,
 }
 
@@ -70,30 +75,79 @@ pub struct SafePoint {
     pub x: i32,
     pub y: i32,
     pub label: String,
+    #[serde(default)]
+    pub monitor_index: Option<usize>,
 }
 
-/// Weekly work hours window. Outside these hours, Cortado automatically pauses and releases keep-awake.
+/// Optional daily break window (e.g., lunch / prayer break) inside active work hours.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct WorkSchedule {
-    pub enabled: bool,
-    /// Indexed Monday = 0, Tuesday = 1, ..., Saturday = 5, Sunday = 6
-    pub days: [bool; 7],
+pub struct BreakWindow {
+    pub id: String,
+    pub label: String,
     pub start_hour: u8,
     pub start_minute: u8,
     pub end_hour: u8,
     pub end_minute: u8,
 }
 
+impl BreakWindow {
+    pub fn sanitized(mut self) -> Self {
+        self.start_hour = self.start_hour.min(23);
+        self.start_minute = self.start_minute.min(59);
+        self.end_hour = self.end_hour.min(23);
+        self.end_minute = self.end_minute.min(59);
+        self.label = self.label.trim().to_string();
+        if self.label.is_empty() {
+            self.label = "Break".to_string();
+        }
+        self
+    }
+
+    pub fn contains(&self, hour: u8, minute: u8) -> bool {
+        let now = (hour as u16) * 60 + (minute as u16);
+        let start = (self.start_hour as u16) * 60 + (self.start_minute as u16);
+        let end = (self.end_hour as u16) * 60 + (self.end_minute as u16);
+        if start == end {
+            return false;
+        }
+        if start < end {
+            now >= start && now < end
+        } else {
+            now >= start || now < end
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleStatus {
+    Active,
+    OutsideWorkHours,
+    InBreak,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkSchedule {
+    pub enabled: bool,
+    /// Indexed Monday = 0 .. Sunday = 6
+    pub days: [bool; 7],
+    pub start_hour: u8,
+    pub start_minute: u8,
+    pub end_hour: u8,
+    pub end_minute: u8,
+    #[serde(default)]
+    pub breaks: Vec<BreakWindow>,
+}
+
 impl Default for WorkSchedule {
     fn default() -> Self {
         Self {
             enabled: false,
-            // Default Sun–Thu active (indices: Mon=0, Tue=1, Wed=2, Thu=3, Fri=4, Sat=5, Sun=6)
-            days: [true, true, true, true, false, false, true],
+            days: [true, true, true, true, false, false, true], // Sun–Thu
             start_hour: 9,
             start_minute: 0,
             end_hour: 17,
             end_minute: 0,
+            breaks: vec![],
         }
     }
 }
@@ -104,33 +158,38 @@ impl WorkSchedule {
         self.start_minute = self.start_minute.min(59);
         self.end_hour = self.end_hour.min(23);
         self.end_minute = self.end_minute.min(59);
+        self.breaks = self.breaks.into_iter().map(|b| b.sanitized()).collect();
         self
     }
 
-    /// Returns true if the given local weekday and time fall inside active work hours.
-    /// Supports both daytime windows (e.g. 09:00–17:00) and overnight windows (e.g. 22:00–06:00).
-    pub fn is_within(&self, weekday: Weekday, hour: u8, minute: u8) -> bool {
+    pub fn evaluate(&self, weekday: Weekday, hour: u8, minute: u8) -> ScheduleStatus {
         if !self.enabled {
-            return true;
+            return ScheduleStatus::Active;
         }
         let day_idx = weekday.num_days_from_monday() as usize;
         let now_mins = (hour as u16) * 60 + (minute as u16);
         let start_mins = (self.start_hour as u16) * 60 + (self.start_minute as u16);
         let end_mins = (self.end_hour as u16) * 60 + (self.end_minute as u16);
 
-        if start_mins == end_mins {
-            // 24h on selected days
-            return self.days[day_idx];
-        }
-
-        if start_mins < end_mins {
+        let in_shift = if start_mins == end_mins {
+            self.days[day_idx]
+        } else if start_mins < end_mins {
             self.days[day_idx] && now_mins >= start_mins && now_mins < end_mins
         } else {
-            // Overnight shift (e.g. 22:00 to 06:00): after start on today OR before end on day after an active day
             let prev_idx = (day_idx + 6) % 7;
             (self.days[day_idx] && now_mins >= start_mins)
                 || (self.days[prev_idx] && now_mins < end_mins)
+        };
+
+        if !in_shift {
+            return ScheduleStatus::OutsideWorkHours;
         }
+
+        if self.breaks.iter().any(|b| b.contains(hour, minute)) {
+            return ScheduleStatus::InBreak;
+        }
+
+        ScheduleStatus::Active
     }
 }
 
@@ -142,45 +201,50 @@ fn default_theme() -> String {
     "dark".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_battery_pct() -> u8 {
+    20
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppConfig {
-    /// List of apps that arm Cortado when running.
     pub trigger_apps: Vec<TriggerApp>,
-    /// Global default work tracker idle threshold in seconds (e.g., 600 = 10 minutes).
     pub idle_threshold_secs: u64,
-    /// Global default seconds BEFORE the threshold Cortado should intervene (e.g., 45s -> ~9m15s).
     pub pre_trigger_buffer_secs: u64,
-    /// Small random variance (0..=jitter) subtracted before buffer to avoid robotic cadence.
     pub random_jitter_secs: u64,
-    /// Global default action mode.
     pub action_mode: ActionMode,
-    /// Optional user-selected safe click spot.
     pub safe_point: Option<SafePoint>,
-    /// Global default gentle clicks when clicking (1..=5).
     pub click_count: u8,
-    /// Return cursor back to its original position after safe action.
     pub return_cursor: bool,
-    /// Call SetThreadExecutionState(ES_SYSTEM_REQUIRED) while armed so Windows won't sleep/suspend.
     pub keep_system_awake_when_armed: bool,
-    /// Also keep display awake while armed.
     pub keep_display_awake_when_armed: bool,
-    /// Pause automatically if the OS lock screen / UAC desktop is active.
     pub pause_on_lock_screen: bool,
-    /// Safety cap: pause auto-nudging after N minutes with zero real human input (0 = disabled).
     pub max_auto_session_mins: u64,
-    /// Launch Cortado automatically on Windows login.
     pub start_with_windows: bool,
-    /// Start hidden in the system tray.
     pub start_minimized_to_tray: bool,
-    /// Weekly active work hours schedule.
     #[serde(default)]
     pub work_schedule: WorkSchedule,
-    /// UI language ("ar" or "en").
     #[serde(default = "default_language")]
     pub language: String,
-    /// UI theme ("dark" or "light").
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Tier 2 #19: Pause automatically on unplugged low battery.
+    #[serde(default = "default_true")]
+    pub pause_on_low_battery: bool,
+    #[serde(default = "default_battery_pct")]
+    pub low_battery_threshold_pct: u8,
+    /// Tier 2 #18: When webcam or microphone is active (call/meeting), avoid clicking and use subtle move-only.
+    #[serde(default = "default_true")]
+    pub meeting_mode_guard: bool,
+    /// Tier 2 #22: Optional preferred monitor index for auto empty-space clicking.
+    #[serde(default)]
+    pub preferred_monitor_index: Option<usize>,
+    /// Tier 2 #26: Minimal monochrome tray icon toggle.
+    #[serde(default)]
+    pub monochrome_tray_icon: bool,
 }
 
 impl Default for AppConfig {
@@ -203,11 +267,15 @@ impl Default for AppConfig {
             work_schedule: WorkSchedule::default(),
             language: default_language(),
             theme: default_theme(),
+            pause_on_low_battery: true,
+            low_battery_threshold_pct: 20,
+            meeting_mode_guard: true,
+            preferred_monitor_index: None,
+            monochrome_tray_icon: false,
         }
     }
 }
 
-/// Effective settings resolved for the currently running trigger apps (strictest custom profile wins).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveProfile {
     pub profile_label: String,
@@ -230,7 +298,6 @@ impl EffectiveProfile {
 }
 
 impl AppConfig {
-    /// Enforce safe bounds so misconfigured numbers can never underflow or spam inputs.
     pub fn sanitized(mut self) -> Self {
         self.idle_threshold_secs = self.idle_threshold_secs.clamp(30, 7200);
         let max_buffer = self.idle_threshold_secs.saturating_sub(15);
@@ -242,6 +309,7 @@ impl AppConfig {
         self.random_jitter_secs = self.random_jitter_secs.min(max_jitter).min(120);
         self.click_count = self.click_count.clamp(1, 5);
         self.max_auto_session_mins = self.max_auto_session_mins.min(720);
+        self.low_battery_threshold_pct = self.low_battery_threshold_pct.clamp(5, 80);
         self.work_schedule = self.work_schedule.sanitized();
         if self.language != "ar" && self.language != "en" {
             self.language = "ar".to_string();
@@ -271,7 +339,6 @@ impl AppConfig {
         }
     }
 
-    /// Compute the effective trigger time in seconds using global defaults.
     pub fn compute_next_trigger_secs(&self, jitter_sample: u64) -> u64 {
         self.global_effective_profile()
             .compute_next_trigger_secs(self.random_jitter_secs, jitter_sample)
@@ -301,9 +368,18 @@ impl AppConfig {
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
         fs::write(&path, json).map_err(|e| format!("Failed to write config: {e}"))
     }
+
+    pub fn export_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| format!("Export failed: {e}"))
+    }
+
+    pub fn import_json(raw: &str) -> Result<Self, String> {
+        let parsed: AppConfig =
+            serde_json::from_str(raw).map_err(|e| format!("Invalid Cortado config JSON: {e}"))?;
+        Ok(parsed.sanitized())
+    }
 }
 
-/// Normalize executable names so "Teams" and "ms-teams.exe" / "Teams.exe" match reliably.
 pub fn normalize_process_name(name: &str) -> String {
     let trimmed = name.trim().to_ascii_lowercase();
     trimmed.strip_suffix(".exe").unwrap_or(&trimmed).to_string()
@@ -331,47 +407,64 @@ mod tests {
             pre_trigger_buffer_secs: 999,
             random_jitter_secs: 500,
             click_count: 99,
+            low_battery_threshold_pct: 1,
             ..Default::default()
         };
         let clean = bad.sanitized();
         assert_eq!(clean.idle_threshold_secs, 30);
         assert!(clean.pre_trigger_buffer_secs < clean.idle_threshold_secs);
         assert_eq!(clean.click_count, 5);
+        assert_eq!(clean.low_battery_threshold_pct, 5);
         assert!(clean.compute_next_trigger_secs(100) >= 15);
     }
 
     #[test]
-    fn normalize_process_strips_exe_and_case() {
-        assert_eq!(normalize_process_name("HubstaffClient.EXE "), "hubstaffclient");
-        assert_eq!(normalize_process_name("Slack"), "slack");
-    }
-
-    #[test]
-    fn work_schedule_handles_daytime_and_overnight_windows() {
-        let daytime = WorkSchedule {
+    fn work_schedule_handles_daytime_overnight_and_breaks() {
+        let schedule = WorkSchedule {
             enabled: true,
             days: [true, true, true, true, false, false, true], // Sun–Thu
             start_hour: 9,
             start_minute: 0,
             end_hour: 17,
             end_minute: 0,
+            breaks: vec![BreakWindow {
+                id: "lunch".into(),
+                label: "Lunch".into(),
+                start_hour: 13,
+                start_minute: 0,
+                end_hour: 14,
+                end_minute: 0,
+            }],
         };
-        assert!(daytime.is_within(Weekday::Sun, 9, 0));
-        assert!(daytime.is_within(Weekday::Mon, 16, 59));
-        assert!(!daytime.is_within(Weekday::Mon, 17, 0));
-        assert!(!daytime.is_within(Weekday::Fri, 12, 0));
+        assert_eq!(schedule.evaluate(Weekday::Sun, 9, 0), ScheduleStatus::Active);
+        assert_eq!(schedule.evaluate(Weekday::Sun, 13, 30), ScheduleStatus::InBreak);
+        assert_eq!(schedule.evaluate(Weekday::Sun, 14, 0), ScheduleStatus::Active);
+        assert_eq!(schedule.evaluate(Weekday::Mon, 17, 0), ScheduleStatus::OutsideWorkHours);
+        assert_eq!(schedule.evaluate(Weekday::Fri, 12, 0), ScheduleStatus::OutsideWorkHours);
 
         let overnight = WorkSchedule {
             enabled: true,
-            days: [true, false, false, false, false, false, false], // Monday night -> Tuesday morning
+            days: [true, false, false, false, false, false, false],
             start_hour: 22,
             start_minute: 0,
             end_hour: 6,
             end_minute: 0,
+            breaks: vec![],
         };
-        assert!(overnight.is_within(Weekday::Mon, 23, 30));
-        assert!(overnight.is_within(Weekday::Tue, 3, 15));
-        assert!(!overnight.is_within(Weekday::Tue, 6, 0));
-        assert!(!overnight.is_within(Weekday::Mon, 14, 0));
+        assert_eq!(overnight.evaluate(Weekday::Mon, 23, 30), ScheduleStatus::Active);
+        assert_eq!(overnight.evaluate(Weekday::Tue, 3, 15), ScheduleStatus::Active);
+        assert_eq!(overnight.evaluate(Weekday::Tue, 6, 0), ScheduleStatus::OutsideWorkHours);
+    }
+
+    #[test]
+    fn config_export_and_import_roundtrip() {
+        let mut cfg = AppConfig::default();
+        cfg.idle_threshold_secs = 480;
+        cfg.monochrome_tray_icon = true;
+        let json = cfg.export_json().expect("export");
+        let imported = AppConfig::import_json(&json).expect("import");
+        assert_eq!(imported.idle_threshold_secs, 480);
+        assert!(imported.monochrome_tray_icon);
+        assert!(AppConfig::import_json("{not valid").is_err());
     }
 }

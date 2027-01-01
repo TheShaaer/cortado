@@ -11,6 +11,8 @@ mod macos;
 pub struct RunningProcess {
     pub process_name: String,
     pub display_name: String,
+    pub exe_path: Option<String>,
+    pub icon_data_url: Option<String>,
     pub has_window: bool,
     pub pid: u32,
 }
@@ -19,6 +21,23 @@ pub struct RunningProcess {
 pub struct CursorPos {
     pub x: i32,
     pub y: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonitorInfo {
+    pub index: usize,
+    pub label: String,
+    pub is_primary: bool,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PowerStatus {
+    pub on_battery: bool,
+    pub battery_percent: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +51,17 @@ pub struct SafeSpotInspection {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DryRunResult {
+    pub mode: ActionMode,
+    pub would_click: bool,
+    pub target_x: Option<i32>,
+    pub target_y: Option<i32>,
+    pub control_type: String,
+    pub window_class: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionOutcome {
     pub performed: bool,
     pub yielded_to_user: bool,
@@ -39,40 +69,33 @@ pub struct ActionOutcome {
     pub summary: String,
 }
 
-/// Cross-platform OS abstraction layer.
-/// Windows is implemented in v0.1; macOS implements the same trait for v0.2.
+/// Cross-platform OS abstraction layer (Windows v0.2 complete; macOS trait-ready for v0.3).
 pub trait PlatformAdapter: Send + Sync {
-    /// Prevent OS power throttling / EcoQoS from starving the background watcher thread.
     fn apply_process_anti_throttle(&self) -> bool;
-
-    /// Toggle OS execution keep-awake while trigger apps are active.
     fn set_execution_keep_awake(&self, system: bool, display: bool) -> bool;
-
-    /// Returns true if the OS desktop is locked or showing a secure UAC prompt.
     fn is_session_locked(&self) -> bool;
-
-    /// Returns deduplicated running user processes, with visible windowed apps prioritized.
-    fn list_running_processes(&self) -> Vec<RunningProcess>;
-
-    /// Returns exact milliseconds since the last hardware/OS mouse or keyboard input.
+    fn get_power_status(&self) -> PowerStatus;
+    fn is_meeting_media_active(&self) -> bool;
+    fn get_foreground_process_name(&self) -> Option<String>;
+    fn list_monitors(&self) -> Vec<MonitorInfo>;
+    fn list_running_processes(&self, include_icons: bool) -> Vec<RunningProcess>;
     fn get_idle_duration_ms(&self) -> u64;
-
-    /// Returns the current cursor position in virtual desktop coordinates.
     fn get_cursor_pos(&self) -> Option<CursorPos>;
-
-    /// Inspect whether a given screen coordinate is a safe non-interactive empty space.
     fn inspect_point_safety(&self, x: i32, y: i32) -> SafeSpotInspection;
-
-    /// Scan known safe desktop/taskbar regions to find a verified empty spot automatically.
-    fn find_auto_safe_point(&self) -> Option<SafeSpotInspection>;
-
-    /// Execute the configured smooth movement / safe click action with instant user-yield detection.
+    fn find_auto_safe_point(&self, preferred_monitor: Option<usize>) -> Option<SafeSpotInspection>;
+    fn dry_run_action(
+        &self,
+        mode: &ActionMode,
+        safe_point: Option<&SafePoint>,
+        preferred_monitor: Option<usize>,
+    ) -> DryRunResult;
     fn perform_safe_action(
         &self,
         mode: &ActionMode,
         safe_point: Option<&SafePoint>,
         click_count: u8,
         return_cursor: bool,
+        preferred_monitor: Option<usize>,
     ) -> ActionOutcome;
 }
 
